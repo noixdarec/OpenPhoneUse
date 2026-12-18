@@ -97,6 +97,7 @@ fun ElderlySettingsDialog(
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
     var yatingKey by remember { mutableStateOf(config.yatingApiKey) }
+    var yatingFirst by remember { mutableStateOf(config.yatingFirst) }
     var hybridAsr by remember { mutableStateOf(config.hybridAsr) }
     var launchOnUnfold by remember { mutableStateOf(config.launchOnUnfold) }
     var autoListenOnUnfold by remember { mutableStateOf(config.autoListenOnUnfold) }
@@ -133,6 +134,7 @@ fun ElderlySettingsDialog(
                 launchOnUnfold = launchOnUnfold,
                 hybridAsr = hybridAsr,
                 yatingApiKey = yatingKey.trim(),
+                yatingFirst = yatingFirst,
                 autoListenOnUnfold = autoListenOnUnfold,
                 protectSystemSettings = protectSettings,
             )
@@ -287,6 +289,12 @@ fun ElderlySettingsDialog(
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    SwitchRow(
+                        title = "主引擎：雅婷優先（關閉＝手機 SenseVoice 優先）",
+                        subtitle = "開啟時每句話先送雅婷雲端辨識，沒網路或失敗自動改用手機內建；關閉時先用 SenseVoice，結果可疑才補送雅婷。需先填金鑰才有效，可兩種都試試看比較準確度與速度",
+                        checked = yatingFirst && yatingKey.isNotBlank(),
+                        onCheckedChange = { yatingFirst = it },
                     )
                 }
 

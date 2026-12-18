@@ -76,6 +76,8 @@ data class ElderConfig(
     val hybridAsr: Boolean = true,
     /** Yating cloud ASR API key (optional backup for Taiwanese). Blank = disabled. */
     val yatingApiKey: String = "",
+    /** true = ask Yating first (needs key + network), falling back to on-device engines; false = on-device first. */
+    val yatingFirst: Boolean = false,
     /** Galaxy Z Flip 5G support: bring the app forward automatically when the phone is flipped open / unlocked. */
     val launchOnUnfold: Boolean = true,
     /** Zero-touch option: automatically start listening with a voice cue right after flipping open. */
@@ -142,6 +144,7 @@ object ElderConfigStore {
             .putBoolean("launch_on_unfold", updated.launchOnUnfold)
             .putBoolean("hybrid_asr", updated.hybridAsr)
             .putString("yating_api_key", updated.yatingApiKey.trim())
+            .putBoolean("yating_first", updated.yatingFirst)
             .putBoolean("auto_listen_on_unfold", updated.autoListenOnUnfold)
             .putBoolean("protect_system_settings", updated.protectSystemSettings)
             .apply()
@@ -188,6 +191,7 @@ object ElderConfigStore {
             launchOnUnfold = prefs.getBoolean("launch_on_unfold", true),
             hybridAsr = prefs.getBoolean("hybrid_asr", true),
             yatingApiKey = prefs.getString("yating_api_key", "").orEmpty(),
+            yatingFirst = prefs.getBoolean("yating_first", false),
             autoListenOnUnfold = prefs.getBoolean("auto_listen_on_unfold", false),
             protectSystemSettings = prefs.getBoolean("protect_system_settings", true),
         )

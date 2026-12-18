@@ -219,14 +219,19 @@ object SherpaOfflineAsr {
         val clipped = if (samples.size > maxSamples) samples.copyOf(maxSamples) else samples
         val app = context.applicationContext
         mutex.withLock {
+            val cfg = ElderConfigStore.current(app)
+            if (cfg.yatingFirst && cfg.yatingApiKey.isNotBlank()) {
+                val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped)
+                if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
+                Log.i(TAG, "Yating-first failed or empty, falling back to on-device engines")
+            }
             val rec = ensureLoadedUnlocked(app)
             val primary = decodeWith(rec, clipped)
-            val cfg = ElderConfigStore.current(app)
             val isSense = loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN
             if (cfg.hybridAsr && isSense && looksUnreliable(primary, clipped.size)) {
                 Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}')")
                 // 1) Yating cloud (fast, Taiwan-accent aware) when a key is configured and network works
-                if (cfg.yatingApiKey.isNotBlank()) {
+                if (cfg.yatingApiKey.isNotBlank() && !cfg.yatingFirst) {
                     val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped)
                     if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
                 }

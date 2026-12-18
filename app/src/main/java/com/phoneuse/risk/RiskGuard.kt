@@ -153,6 +153,7 @@ object RiskGuard {
             "전송", "보내기", "게시", "등록", "제출", "올리기", "작성 완료", "작성완료",
             "送信", "投稿", "提出", "公開",
             "发送", "發送", "傳送", "送出", "发布", "發布", "發佈", "发表", "發表", "提交", "发帖",
+            "撥出", "播出", "撥打", "撥號", "語音通話", "視訊通話",
         ),
         listOf("send", "submit", "publish"),
         exactEnglish = listOf("post"),
@@ -208,7 +209,7 @@ object RiskGuard {
     /** Whether any of [texts] names a deletion that is permanent or takes many items ([irreversibleDelete]). */
     fun irreversible(vararg texts: String?): Boolean =
         texts.any { t -> t != null && irreversibleDelete.matches(t.lowercase()) }
-    private val strongSend = Keywords(listOf("전송", "보내기", "送信", "发送", "發送", "傳送"), listOf("send"))
+    private val strongSend = Keywords(listOf("전송", "보내기", "送信", "发送", "發送", "傳送", "撥出", "撥打", "撥號", "語音通話", "視訊通話"), listOf("send"))
 
     private val permissionControllers = setOf(
         "com.google.android.permissioncontroller",

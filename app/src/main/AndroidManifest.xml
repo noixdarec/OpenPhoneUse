@@ -3,15 +3,18 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- No texts, calls, call log or contacts permissions: next to accessibility they make Galaxy phones block the
-         install as a suspected phishing app ("악성 앱으로 의심"). The agent uses the Phone, Messages and Contacts apps
-         through the screen instead, and phone.Declared leaves out the tools that would need them. -->
-    <!-- In-app voice input (SpeechRecognizer without the system dialog). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Asked for only when get_location is first used. -->
+    <!-- Asked for on initial setup and used by offline SOS GPS SMS & get_location. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- remind_at: exact alarms. USE_EXACT_ALARM is granted at install on 13+ (personal build, not on Play);
@@ -96,6 +99,15 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_config" />
+        </service>
+
+        <service
+            android:name=".elder.ElderKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="elderly_voice_accessibility_and_emergency_sos_guardian" />
         </service>
         <service
             android:name=".assist.PhoneUseVoiceService"

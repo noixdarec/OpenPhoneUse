@@ -3,6 +3,8 @@ package com.phoneuse
 import android.app.Application
 import com.phoneuse.app.AppGraph
 import com.phoneuse.i18n.Lang
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
 import java.io.File
 
@@ -17,6 +19,20 @@ class PhoneUseApp : Application() {
             osmdroidTileCache = File(cacheDir, "osmdroid/tiles")
         }
         AppGraph.init(this)
+        com.phoneuse.elder.ElderConfigStore.init(this)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                val base = AppGraph.settings.compatibleBaseUrl.first()
+                if (base.isBlank()) {
+                    AppGraph.settings.saveCompatibleServer(
+                        com.phoneuse.elder.ElderConfigStore.OPENROUTER_BASE_URL,
+                        "",
+                    )
+                    AppGraph.settings.setAuthMode(com.phoneuse.app.AuthMode.COMPATIBLE)
+                    AppGraph.settings.setModel(com.phoneuse.elder.ElderConfigStore.current(this@PhoneUseApp).openRouterModel)
+                }
+            }
+        }
         com.phoneuse.understand.UnderstandScheduler.ensureSweep(this)
     }
 

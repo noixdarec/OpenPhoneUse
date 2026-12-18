@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">OpenPhoneUse</string>
-    <string name="accessibility_service_description">OpenPhoneUse reads the screen and operates apps for you.</string>
+    <string name="app_name" translatable="false">長輩語音助手</string>
+    <string name="accessibility_service_description">專為長輩設計的免動手語音控制與緊急求助服務：支援語音代點螢幕、長按音量下鍵 3 秒說話，以及展開摺疊手機自動開啟主畫面。</string>
     <!-- Home-screen widgets: picker label, description and preview text. -->
     <string name="widget_ask_label">Ask bar</string>
     <string name="widget_ask_description">Type or say a task; chips suggest what to ask right now</string>

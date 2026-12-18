@@ -447,7 +447,14 @@ class AgentRunner(
             // Built from settings only (not from where the message came from): a card run's instructions and
             // tools match a typed run's, and remember is refused there instead. Toggling memory, web search
             // or a connector failing still changes them, and costs that message its cache hit.
-            val instructions = AgentPrompt.build(personalization, policy.inject, policy.offerRemember, settings.webSearch.first())
+            val isElderly = com.phoneuse.elder.ElderConfigStore.current(context).elderlyModeEnabled
+            val instructions = AgentPrompt.build(
+                personalization,
+                policy.inject,
+                policy.offerRemember,
+                settings.webSearch.first(),
+                elderlyMode = isElderly,
+            )
             val memoryNote = AgentPrompt.memoryNote(chosen, policy.inject)
             val title = chats.conversations().first().firstOrNull { it.id == id }?.title
             st.runTitle = title
@@ -503,7 +510,10 @@ class AgentRunner(
                 model,
                 ToolExecutor(
                     LiveDeviceController,
-                    RoutingUserGate(overlay.gate, chatGate) { overlay.active }.let { gate ->
+                    com.phoneuse.elder.ElderVoiceUserGate(
+                        context,
+                        RoutingUserGate(overlay.gate, chatGate) { overlay.active },
+                    ).let { gate ->
                         // Nobody may be watching a routine: say a question is waiting, and give up after a while.
                         if (source != Source.ROUTINE) {
                             gate
@@ -517,7 +527,8 @@ class AgentRunner(
                     } else {
                         null
                     },
-                    trustUserAuthorized = source.trustsUserAuthorized(routine) && !suggested,
+                    // In Elderly Mode, always confirm outgoing sends/calls via voice ("請問確定要執行〇〇嗎？")
+                    trustUserAuthorized = !isElderly && source.trustsUserAuthorized(routine) && !suggested,
                     memory = policy.access(memories, conversationSearch, id, title),
                     // A side-button suggestion's text was written from the screen: it never counts as typed.
                     phone = AndroidPhone.access(context, http, vision, source.trigger(text, suggested)) {

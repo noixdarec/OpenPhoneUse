@@ -141,13 +141,18 @@ class MainActivity : ComponentActivity() {
     /** A home-screen widget's prompt (ask bar, quick action), verified; cleared once the chat started it. */
     private var promptRequest by mutableStateOf<WidgetPrompt?>(null)
 
+    /** Temporary family debug toggle to inspect full chat history while keeping Elderly Mode as the default home. */
+    private var showAdvancedDebugChat by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        com.phoneuse.elder.ElderConfigStore.init(this)
         if (savedInstanceState == null) openRequest = conversationOf(intent)
         if (savedInstanceState == null) nudgeRequest = nudgeOf(intent)
         if (savedInstanceState == null) screenRequest = screenOf(intent)
         if (savedInstanceState == null) promptRequest = WidgetLinks.promptOf(this, intent)
+        if (savedInstanceState == null) handleUnfoldIntent(intent)
         // The theme is read off the main thread (AppGraph); hold the first frame until it is known, so the
         // screen never flashes the other theme. The window background (values/values-night) shows meanwhile.
         val content = findViewById<View>(android.R.id.content)
@@ -166,8 +171,10 @@ class MainActivity : ComponentActivity() {
             val dark = isDark(theme)
             val fontSizeLoaded by AppGraph.fontSize.collectAsState()
             val fontSize = fontSizeLoaded ?: com.phoneuse.app.FontSize.DEFAULT
-            DisposableEffect(dark) {
-                val style = if (dark) {
+            val elderConfig by com.phoneuse.elder.ElderConfigStore.state.collectAsState()
+            val inElderlyUi = elderConfig.elderlyModeEnabled && !showAdvancedDebugChat
+            DisposableEffect(dark, inElderlyUi) {
+                val style = if (inElderlyUi || dark) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -175,10 +182,39 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 onDispose { }
             }
-            PhoneUseTheme(dark, fontSize.scale) {
-                // Card state by card, above every layout: a card keeps its selection when it moves between
-                // the chat, the unfolded result pane and flex mode.
-                AppRoot(theme, resumeTick, openRequest, nudgeRequest, { nudgeRequest = null }, screenRequest, { screenRequest = null }, promptRequest, { promptRequest = null }) { openRequest = null }
+            PhoneUseTheme(if (inElderlyUi) true else dark, fontSize.scale) {
+                if (inElderlyUi) {
+                    com.phoneuse.elder.ElderlyHomeScreen(
+                        resumeTick = resumeTick,
+                        onSwitchToAdvancedChat = { showAdvancedDebugChat = true },
+                    )
+                } else {
+                    androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
+                        if (elderConfig.elderlyModeEnabled && showAdvancedDebugChat) {
+                            androidx.compose.material3.Surface(
+                                color = androidx.compose.ui.graphics.Color(0xFF0D47A1),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
+                            ) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { showAdvancedDebugChat = false },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = "⬅ 返回長輩極簡大按鈕主畫面",
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                    )
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            // Card state by card, above every layout: a card keeps its selection when it moves between
+                            // the chat, the unfolded result pane and flex mode.
+                            AppRoot(theme, resumeTick, openRequest, nudgeRequest, { nudgeRequest = null }, screenRequest, { screenRequest = null }, promptRequest, { promptRequest = null }) { openRequest = null }
+                        }
+                    }
+                }
             }
         }
     }
@@ -190,6 +226,21 @@ class MainActivity : ComponentActivity() {
         nudgeOf(intent)?.let { nudgeRequest = it }
         screenOf(intent)?.let { screenRequest = it }
         WidgetLinks.promptOf(this, intent)?.let { promptRequest = it }
+        handleUnfoldIntent(intent)
+    }
+
+    private fun handleUnfoldIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.phoneuse.elder.ElderAccessibilityHooks.EXTRA_ELDER_UNFOLD, false) != true) return
+        intent.removeExtra(com.phoneuse.elder.ElderAccessibilityHooks.EXTRA_ELDER_UNFOLD)
+        showAdvancedDebugChat = false
+        val cfg = com.phoneuse.elder.ElderConfigStore.current(this)
+        if (cfg.elderlyModeEnabled && cfg.autoListenOnUnfold) {
+            com.phoneuse.elder.ElderVoiceController.toggleHandsFreeListening(
+                context = this,
+                fromOutsideApp = false,
+                spokenPrompt = "請說",
+            )
+        }
     }
 
     override fun onStart() {

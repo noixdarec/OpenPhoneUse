@@ -20,3 +20,5 @@ keystore.properties
 *.keystore
 .env
 galaxy-test/
+app/src/main/assets/sherpa-onnx/sense-voice/model.int8.onnx
+app/libs/*.aar

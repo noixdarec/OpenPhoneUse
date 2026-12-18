@@ -219,6 +219,9 @@ class RoutineBootReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> false
             else -> return
         }
+        if (force) {
+            runCatching { com.phoneuse.elder.ElderKeepAliveService.ensureRunning(context) }
+        }
         val done = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {

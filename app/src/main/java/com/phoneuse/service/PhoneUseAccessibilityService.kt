@@ -38,6 +38,7 @@ class PhoneUseAccessibilityService : AccessibilityService() {
 
     /** Routine device triggers live here: this service stays alive, so its receivers keep arriving. */
     private var routineWatcher: RoutineDeviceWatcher? = null
+    private var elderHooks: com.phoneuse.elder.ElderAccessibilityHooks? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /** Created on connect; null while the service is not connected. */
@@ -57,6 +58,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         if (BuildConfig.DEBUG) registerDebugReceiver()
         routineWatcher?.stop()
         routineWatcher = RoutineDeviceWatcher(this).also { it.start() }
+        elderHooks?.stop()
+        elderHooks = com.phoneuse.elder.ElderAccessibilityHooks(this).also { it.start() }
         refreshIgnoredWindows()
         connections.incrementAndGet()
     }
@@ -93,12 +96,18 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         if (instance === this) _connected.value = false
     }
 
+    override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
+        if (event != null && elderHooks?.onKeyEvent(event) == true) return true
+        return super.onKeyEvent(event)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         val type = e.eventType
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             refreshIgnoredWindows()
         }
+        elderHooks?.onAccessibilityEvent(e)
         // IdleWaiter keeps only the event types that mean the app's screen changed.
         idleWaiter.onEvent(e.packageName, type, e.windowId, e.className)
     }
@@ -158,6 +167,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         debugReceiver = null
         routineWatcher?.stop()
         routineWatcher = null
+        elderHooks?.stop()
+        elderHooks = null
         // A service switched off and on quickly: the old instance may only now unbind, after the new one connected.
         if (instance === this) {
             instance = null

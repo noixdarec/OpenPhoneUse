@@ -101,7 +101,12 @@ data class ElderConfig(
  */
 object ElderConfigStore {
     const val OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/"
-    const val DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+    const val DEFAULT_OPENROUTER_MODEL = "openai/gpt-6-luna"
+    val OPENROUTER_MODEL_PRESETS = listOf(
+        "openai/gpt-6-luna",
+        "anthropic/claude-haiku-5.5",
+        "google/gemini-3.5-flash-lite",
+    )
     private const val PREFS_NAME = "elder_voice_config"
     private const val BYPASS_DURATION_MS = 3 * 60 * 1000L
 

@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
  * - One-tap permission checks (Mic/Call/SMS/Location, Accessibility Service, Battery Unrestricted, Digital Assistant)
  * - Emergency Contact 1 & 2 (Phone + Label)
  * - Galaxy Z Flip 5G unfold auto-launch & zero-touch auto-listen switches
- * - OpenRouter API Key + Custom Model Name (default `google/gemini-2.5-flash`)
+ * - OpenRouter API Key + Custom Model Name (default `openai/gpt-6-luna`)
  * - Offline ASR Model selector + One-Tap Resumable Downloader for MediaTek `Breeze-ASR-26` (Taigi+Mandarin) & `Breeze-ASR-25`
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -347,7 +347,7 @@ fun ElderlySettingsDialog(
                     OutlinedTextField(
                         value = modelName,
                         onValueChange = { modelName = it },
-                        label = { Text("模型名稱（預設端點 openrouter.ai/api/v1）") },
+                        label = { Text("模型名稱（可點選下方預設或自行手填）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -355,9 +355,17 @@ fun ElderlySettingsDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        for (preset in listOf("google/gemini-2.5-flash", "google/gemini-2.5-pro", "openai/gpt-4o-mini")) {
-                            OutlinedButton(onClick = { modelName = preset }) {
-                                Text(preset, fontSize = 12.sp)
+                        ElderConfigStore.OPENROUTER_MODEL_PRESETS.forEachIndexed { idx, preset ->
+                            val selected = modelName.trim() == preset
+                            val label = if (idx == 0) "$preset（預設）" else preset
+                            if (selected) {
+                                Button(onClick = { modelName = preset }) {
+                                    Text(label, fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(onClick = { modelName = preset }) {
+                                    Text(label, fontSize = 12.sp)
+                                }
                             }
                         }
                     }

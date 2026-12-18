@@ -217,18 +217,91 @@ object SherpaOfflineAsr {
         // Cap to 28.5 seconds so Whisper models never truncate silently at 30.000s
         val maxSamples = (SAMPLE_RATE * 28.5).toInt()
         val clipped = if (samples.size > maxSamples) samples.copyOf(maxSamples) else samples
+        val app = context.applicationContext
         mutex.withLock {
-            val rec = ensureLoadedUnlocked(context.applicationContext)
-            val stream = rec.createStream()
-            try {
-                stream.acceptWaveform(clipped, SAMPLE_RATE)
-                rec.decode(stream)
-                val raw = rec.getResult(stream).text
-                cleanTranscript(raw)
-            } finally {
-                runCatching { stream.release() }
+            val rec = ensureLoadedUnlocked(app)
+            val primary = decodeWith(rec, clipped)
+            val cfg = ElderConfigStore.current(app)
+            val isSense = loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN
+            if (cfg.hybridAsr && isSense) {
+                val backup = backupChoice(app)
+                if (backup != null && looksUnreliable(primary, clipped.size)) {
+                    Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}'), rerunning with $backup")
+                    val second = runCatching { decodeWith(ensureBackupUnlocked(app, backup), clipped) }
+                        .onFailure { Log.e(TAG, "Backup ASR failed", it) }
+                        .getOrNull()
+                    scheduleBackupRelease()
+                    if (second != null && second.text.isNotBlank()) return@withLock second.text
+                }
             }
+            primary.text
         }
+    }
+
+    private class Decoded(val text: String, val lang: String)
+
+    private fun decodeWith(rec: OfflineRecognizer, samples: FloatArray): Decoded {
+        val stream = rec.createStream()
+        try {
+            stream.acceptWaveform(samples, SAMPLE_RATE)
+            rec.decode(stream)
+            val r = rec.getResult(stream)
+            return Decoded(cleanTranscript(r.text), r.lang.orEmpty().replace(Regex("""[<|>]"""), "").lowercase())
+        } finally {
+            runCatching { stream.release() }
+        }
+    }
+
+    // ---- Hybrid backup (Breeze) ----
+    private var backupRecognizer: OfflineRecognizer? = null
+    private var backupLoaded: OfflineAsrChoice? = null
+    private var backupReleaseJob: kotlinx.coroutines.Job? = null
+
+    /** First downloaded Breeze model (Taigi preferred), or null if none is installed. */
+    private fun backupChoice(app: Context): OfflineAsrChoice? =
+        listOf(OfflineAsrChoice.BREEZE_ASR_26_TAIGI, OfflineAsrChoice.BREEZE_ASR_25_TW)
+            .firstOrNull { isModelDownloaded(app, it) }
+
+    private fun ensureBackupUnlocked(app: Context, choice: OfflineAsrChoice): OfflineRecognizer {
+        backupRecognizer?.let { if (backupLoaded == choice) return it }
+        releaseBackupUnlocked()
+        val rec = buildWhisperRecognizer(app, choice)
+        backupRecognizer = rec
+        backupLoaded = choice
+        return rec
+    }
+
+    private fun releaseBackupUnlocked() {
+        runCatching { backupRecognizer?.release() }
+        backupRecognizer = null
+        backupLoaded = null
+    }
+
+    /** Frees the ~2 GB Breeze model after 90 s idle so the phone does not keep it resident. */
+    private fun scheduleBackupRelease() {
+        backupReleaseJob?.cancel()
+        backupReleaseJob = bgScope.launch {
+            kotlinx.coroutines.delay(90_000)
+            mutex.withLock { releaseBackupUnlocked() }
+        }
+    }
+
+    /**
+     * SenseVoice exposes no confidence score, so use cheap heuristics that flag likely Taiwanese-Hokkien misreads.
+     * Pure function on text/lang/length so it is unit-testable.
+     */
+    private fun looksUnreliable(r: Decoded, sampleCount: Int): Boolean =
+        isUnreliable(r.text, r.lang, sampleCount / SAMPLE_RATE.toFloat())
+
+    internal fun isUnreliable(text: String, lang: String, seconds: Float): Boolean {
+        if (seconds < 0.8f) return false
+        val t = text.filter { !it.isWhitespace() && it !in "，。？！、,.?!" }
+        if (t.isEmpty()) return true
+        if (lang.isNotEmpty() && lang !in setOf("zh", "en")) return true
+        if (Regex("[\\u3040-\\u30ff\\uac00-\\ud7af]").containsMatchIn(t)) return true
+        if (seconds >= 2f && t.length / seconds < 1.0f) return true
+        if (Regex("(.)\\1{3,}").containsMatchIn(t)) return true
+        return false
     }
 
     internal fun cleanTranscript(raw: String): String =
@@ -241,6 +314,7 @@ object SherpaOfflineAsr {
         recognizer = null
         loadedChoice = null
         _ready.value = false
+        releaseBackupUnlocked()
     }
 
     /**

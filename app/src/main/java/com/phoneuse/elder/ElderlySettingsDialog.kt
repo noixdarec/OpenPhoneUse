@@ -96,6 +96,7 @@ fun ElderlySettingsDialog(
     var contact2Name by remember { mutableStateOf(config.contact2Name) }
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
+    var hybridAsr by remember { mutableStateOf(config.hybridAsr) }
     var launchOnUnfold by remember { mutableStateOf(config.launchOnUnfold) }
     var autoListenOnUnfold by remember { mutableStateOf(config.autoListenOnUnfold) }
     var protectSettings by remember { mutableStateOf(config.protectSystemSettings) }
@@ -129,6 +130,7 @@ fun ElderlySettingsDialog(
                 contact2Phone = contact2Phone.trim(),
                 ttsSpeechRate = speechRate,
                 launchOnUnfold = launchOnUnfold,
+                hybridAsr = hybridAsr,
                 autoListenOnUnfold = autoListenOnUnfold,
                 protectSystemSettings = protectSettings,
             )
@@ -267,6 +269,15 @@ fun ElderlySettingsDialog(
                             modifier = Modifier.weight(0.6f),
                         )
                     }
+                }
+
+                SectionCard(title = "混合辨識（台語補強）") {
+                    SwitchRow(
+                        title = "SenseVoice 聽不準時，自動用 Breeze 再聽一次",
+                        subtitle = "需先下載 Breeze 模型並選為備援；平常維持快速辨識，只有結果可疑（空白、過短、非中英文、重複字）才多等數秒重跑",
+                        checked = hybridAsr,
+                        onCheckedChange = { hybridAsr = it },
+                    )
                 }
 
                 // Section 3: Galaxy Z Flip 5G Unfold Launch & Anti-Misclick Guard

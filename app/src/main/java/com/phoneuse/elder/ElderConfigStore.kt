@@ -72,6 +72,8 @@ data class ElderConfig(
     val contact2Phone: String = "",
     val asrChoice: OfflineAsrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN,
     val ttsSpeechRate: Float = 0.85f,
+    /** Hybrid ASR: fast SenseVoice first, re-run with downloaded Breeze when the result looks unreliable. */
+    val hybridAsr: Boolean = true,
     /** Galaxy Z Flip 5G support: bring the app forward automatically when the phone is flipped open / unlocked. */
     val launchOnUnfold: Boolean = true,
     /** Zero-touch option: automatically start listening with a voice cue right after flipping open. */
@@ -136,6 +138,7 @@ object ElderConfigStore {
             .putString("asr_choice", updated.asrChoice.name)
             .putFloat("tts_speech_rate", updated.ttsSpeechRate.coerceIn(0.6f, 1.2f))
             .putBoolean("launch_on_unfold", updated.launchOnUnfold)
+            .putBoolean("hybrid_asr", updated.hybridAsr)
             .putBoolean("auto_listen_on_unfold", updated.autoListenOnUnfold)
             .putBoolean("protect_system_settings", updated.protectSystemSettings)
             .apply()
@@ -180,6 +183,7 @@ object ElderConfigStore {
             asrChoice = choice,
             ttsSpeechRate = prefs.getFloat("tts_speech_rate", 0.85f).coerceIn(0.6f, 1.2f),
             launchOnUnfold = prefs.getBoolean("launch_on_unfold", true),
+            hybridAsr = prefs.getBoolean("hybrid_asr", true),
             autoListenOnUnfold = prefs.getBoolean("auto_listen_on_unfold", false),
             protectSystemSettings = prefs.getBoolean("protect_system_settings", true),
         )

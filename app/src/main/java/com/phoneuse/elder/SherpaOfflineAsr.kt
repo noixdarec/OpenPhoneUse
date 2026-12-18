@@ -223,10 +223,16 @@ object SherpaOfflineAsr {
             val primary = decodeWith(rec, clipped)
             val cfg = ElderConfigStore.current(app)
             val isSense = loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN
-            if (cfg.hybridAsr && isSense) {
+            if (cfg.hybridAsr && isSense && looksUnreliable(primary, clipped.size)) {
+                Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}')")
+                // 1) Yating cloud (fast, Taiwan-accent aware) when a key is configured and network works
+                if (cfg.yatingApiKey.isNotBlank()) {
+                    val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped)
+                    if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
+                }
+                // 2) Downloaded Breeze (offline, slower)
                 val backup = backupChoice(app)
-                if (backup != null && looksUnreliable(primary, clipped.size)) {
-                    Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}'), rerunning with $backup")
+                if (backup != null) {
                     val second = runCatching { decodeWith(ensureBackupUnlocked(app, backup), clipped) }
                         .onFailure { Log.e(TAG, "Backup ASR failed", it) }
                         .getOrNull()

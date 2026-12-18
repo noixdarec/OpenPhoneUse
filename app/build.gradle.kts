@@ -109,6 +109,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation("org.json:json:20240303")
     // Runs the chat.db schema and its FTS queries on real SQLite in JVM tests.
     testImplementation(libs.sqlite.jdbc)
 }

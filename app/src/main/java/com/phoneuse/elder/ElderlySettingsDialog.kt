@@ -96,6 +96,7 @@ fun ElderlySettingsDialog(
     var contact2Name by remember { mutableStateOf(config.contact2Name) }
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
+    var yatingKey by remember { mutableStateOf(config.yatingApiKey) }
     var hybridAsr by remember { mutableStateOf(config.hybridAsr) }
     var launchOnUnfold by remember { mutableStateOf(config.launchOnUnfold) }
     var autoListenOnUnfold by remember { mutableStateOf(config.autoListenOnUnfold) }
@@ -131,6 +132,7 @@ fun ElderlySettingsDialog(
                 ttsSpeechRate = speechRate,
                 launchOnUnfold = launchOnUnfold,
                 hybridAsr = hybridAsr,
+                yatingApiKey = yatingKey.trim(),
                 autoListenOnUnfold = autoListenOnUnfold,
                 protectSystemSettings = protectSettings,
             )
@@ -277,6 +279,14 @@ fun ElderlySettingsDialog(
                         subtitle = "需先下載 Breeze 模型並選為備援；平常維持快速辨識，只有結果可疑（空白、過短、非中英文、重複字）才多等數秒重跑",
                         checked = hybridAsr,
                         onCheckedChange = { hybridAsr = it },
+                    )
+                    OutlinedTextField(
+                        value = yatingKey,
+                        onValueChange = { yatingKey = it },
+                        label = { Text("雅婷 ASR API 金鑰（選填，語音會上傳雅婷雲端）") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 

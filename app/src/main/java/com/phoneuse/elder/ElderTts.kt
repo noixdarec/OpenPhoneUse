@@ -45,6 +45,7 @@ object ElderTts {
     private data class PendingSpeech(
         val text: String,
         val rate: Float,
+        val japanese: Boolean,
         val id: String,
     )
 
@@ -55,16 +56,16 @@ object ElderTts {
         tts = TextToSpeech(app) { status -> onInit(app, status) }
     }
 
-    /** Speaks [rawText] aloud in slow Taiwan Mandarin, replacing any previous speech. */
+    /** Speaks [rawText] aloud in slow Taiwan Mandarin (or Japanese when configured), replacing any previous speech. */
     fun speak(context: Context, rawText: String, maxVolume: Boolean = false) {
         val clean = ReadAloud.plain(rawText).trim()
         if (clean.isEmpty()) return
         val app = context.applicationContext
         ReadAloud.stop()
         if (maxVolume) boostMediaVolumeToMax(app)
-        val rate = ElderConfigStore.current(app).ttsSpeechRate
+        val cfg = ElderConfigStore.current(app)
         val id = "elder-tts-${seq.incrementAndGet()}"
-        enqueue(app, clean, rate, id, null)
+        enqueue(app, clean, cfg.ttsSpeechRate, cfg.effectiveTtsJapanese, id, null)
     }
 
     /** Speaks [rawText] and suspends until TTS finishes speaking (or [timeoutMs] elapses), so the mic never hears TTS. */
@@ -79,10 +80,10 @@ object ElderTts {
         val app = context.applicationContext
         ReadAloud.stop()
         if (maxVolume) boostMediaVolumeToMax(app)
-        val rate = ElderConfigStore.current(app).ttsSpeechRate
+        val cfg = ElderConfigStore.current(app)
         val id = "elder-tts-${seq.incrementAndGet()}"
         val deferred = CompletableDeferred<Unit>()
-        enqueue(app, clean, rate, id, deferred)
+        enqueue(app, clean, cfg.ttsSpeechRate, cfg.effectiveTtsJapanese, id, deferred)
         withTimeoutOrNull(timeoutMs) {
             deferred.await()
         }
@@ -105,21 +106,22 @@ object ElderTts {
         app: Context,
         text: String,
         rate: Float,
+        japanese: Boolean,
         id: String,
         deferred: CompletableDeferred<Unit>?,
     ) {
         if (deferred != null) waiters[id] = deferred
         val engine = tts
         if (engine == null) {
-            pendingUtterance = PendingSpeech(text, rate, id)
+            pendingUtterance = PendingSpeech(text, rate, japanese, id)
             tts = TextToSpeech(app) { status -> onInit(app, status) }
             return
         }
         if (!ready) {
-            pendingUtterance = PendingSpeech(text, rate, id)
+            pendingUtterance = PendingSpeech(text, rate, japanese, id)
             return
         }
-        speakNow(engine, text, rate, id)
+        speakNow(engine, text, rate, japanese, id)
     }
 
     @Synchronized
@@ -133,7 +135,7 @@ object ElderTts {
             if (p != null) waiters.remove(p.id)?.complete(Unit)
             return
         }
-        configureLocaleAndAudio(engine)
+        configureLocaleAndAudio(engine, ElderConfigStore.current(app).effectiveTtsJapanese)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 _speaking.value = true
@@ -159,12 +161,16 @@ object ElderTts {
         val p = pendingUtterance
         pendingUtterance = null
         if (p != null) {
-            speakNow(engine, p.text, p.rate, p.id)
+            speakNow(engine, p.text, p.rate, p.japanese, p.id)
         }
     }
 
-    private fun configureLocaleAndAudio(engine: TextToSpeech) {
-        val candidates = listOf(Locale.TAIWAN, Locale.TRADITIONAL_CHINESE, Locale("zh", "TW"), Locale.CHINESE)
+    private fun configureLocaleAndAudio(engine: TextToSpeech, japanese: Boolean) {
+        val candidates = if (japanese) {
+            listOf(Locale.JAPAN, Locale.JAPANESE, Locale.TAIWAN)
+        } else {
+            listOf(Locale.TAIWAN, Locale.TRADITIONAL_CHINESE, Locale("zh", "TW"), Locale.CHINESE)
+        }
         for (loc in candidates) {
             val avail = runCatching { engine.isLanguageAvailable(loc) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
             if (avail >= TextToSpeech.LANG_AVAILABLE) {
@@ -182,8 +188,8 @@ object ElderTts {
         }
     }
 
-    private fun speakNow(engine: TextToSpeech, text: String, rate: Float, id: String) {
-        configureLocaleAndAudio(engine)
+    private fun speakNow(engine: TextToSpeech, text: String, rate: Float, japanese: Boolean, id: String) {
+        configureLocaleAndAudio(engine, japanese)
         engine.setSpeechRate(rate.coerceIn(0.6f, 1.2f))
         engine.setPitch(1.0f)
         val maxLen = (TextToSpeech.getMaxSpeechInputLength() - 10).coerceAtLeast(200)

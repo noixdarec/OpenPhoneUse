@@ -89,6 +89,7 @@ fun ElderlySettingsDialog(
     val downloadStatus by ElderModelDownloader.status.collectAsState()
 
     var apiKey by remember { mutableStateOf("") }
+    var apiKeyLoaded by remember { mutableStateOf(false) }
     var showApiKey by remember { mutableStateOf(false) }
     var modelName by remember { mutableStateOf(config.openRouterModel) }
     var contact1Name by remember { mutableStateOf(config.contact1Name) }
@@ -96,6 +97,8 @@ fun ElderlySettingsDialog(
     var contact2Name by remember { mutableStateOf(config.contact2Name) }
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
+    var elderLanguage by remember { mutableStateOf(config.language) }
+    var ttsFollowsLanguage by remember { mutableStateOf(config.ttsFollowsLanguage) }
     var yatingKey by remember { mutableStateOf(config.yatingApiKey) }
     var yatingFirst by remember { mutableStateOf(config.yatingFirst) }
     var hybridAsr by remember { mutableStateOf(config.hybridAsr) }
@@ -104,9 +107,48 @@ fun ElderlySettingsDialog(
     var protectSettings by remember { mutableStateOf(config.protectSystemSettings) }
     var refreshTick by remember { mutableStateOf(0) }
 
+    fun persistLocalConfig() {
+        ElderConfigStore.update(context) {
+            it.copy(
+                openRouterModel = modelName.trim().ifEmpty { ElderConfigStore.DEFAULT_OPENROUTER_MODEL },
+                contact1Name = contact1Name.trim().ifEmpty { "主要緊急聯絡人" },
+                contact1Phone = contact1Phone.trim(),
+                contact2Name = contact2Name.trim().ifEmpty { "第二緊急聯絡人" },
+                contact2Phone = contact2Phone.trim(),
+                language = elderLanguage,
+                ttsFollowsLanguage = ttsFollowsLanguage,
+                ttsSpeechRate = speechRate,
+                launchOnUnfold = launchOnUnfold,
+                hybridAsr = hybridAsr,
+                yatingApiKey = yatingKey.trim(),
+                yatingFirst = yatingFirst,
+                autoListenOnUnfold = autoListenOnUnfold,
+                protectSystemSettings = protectSettings,
+            )
+        }
+    }
+
     LaunchedEffect(Unit) {
         val savedKey = runCatching { AppGraph.settings.providerKey(AuthMode.COMPATIBLE).first() }.getOrDefault("")
         apiKey = savedKey
+        apiKeyLoaded = true
+    }
+
+    // Auto-save local preferences whenever any toggle or text field changes (short debounce for typing).
+    LaunchedEffect(
+        modelName, contact1Name, contact1Phone, contact2Name, contact2Phone,
+        elderLanguage, ttsFollowsLanguage, speechRate, yatingKey, yatingFirst,
+        hybridAsr, launchOnUnfold, autoListenOnUnfold, protectSettings,
+    ) {
+        kotlinx.coroutines.delay(250)
+        persistLocalConfig()
+    }
+
+    // Auto-sync OpenRouter key + model after the saved key has been loaded.
+    LaunchedEffect(apiKeyLoaded, apiKey, modelName) {
+        if (!apiKeyLoaded) return@LaunchedEffect
+        kotlinx.coroutines.delay(350)
+        ElderConfigStore.syncOpenRouterSettings(context, apiKey, modelName)
     }
 
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -122,32 +164,20 @@ fun ElderlySettingsDialog(
         ).all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
     }
 
-    fun saveAll() {
-        ElderConfigStore.update(context) {
-            it.copy(
-                openRouterModel = modelName.trim().ifEmpty { ElderConfigStore.DEFAULT_OPENROUTER_MODEL },
-                contact1Name = contact1Name.trim().ifEmpty { "主要緊急聯絡人" },
-                contact1Phone = contact1Phone.trim(),
-                contact2Name = contact2Name.trim().ifEmpty { "第二緊急聯絡人" },
-                contact2Phone = contact2Phone.trim(),
-                ttsSpeechRate = speechRate,
-                launchOnUnfold = launchOnUnfold,
-                hybridAsr = hybridAsr,
-                yatingApiKey = yatingKey.trim(),
-                yatingFirst = yatingFirst,
-                autoListenOnUnfold = autoListenOnUnfold,
-                protectSystemSettings = protectSettings,
-            )
-        }
-        scope.launch {
-            ElderConfigStore.syncOpenRouterSettings(context, apiKey, modelName)
-            Toast.makeText(context, "已儲存長輩模式設定", Toast.LENGTH_SHORT).show()
+    fun closeWithFlush() {
+        persistLocalConfig()
+        if (apiKeyLoaded) {
+            scope.launch {
+                runCatching { ElderConfigStore.syncOpenRouterSettings(context, apiKey, modelName) }
+                onDismiss()
+            }
+        } else {
             onDismiss()
         }
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { closeWithFlush() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -166,18 +196,20 @@ fun ElderlySettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "⚙️ 家人設定選單",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onDismiss) {
-                            Text("關閉")
-                        }
-                        Button(onClick = { saveAll() }) {
-                            Text("儲存設定", fontWeight = FontWeight.Bold)
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "⚙️ 家人設定選單",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "所有變更皆會自動儲存",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = { closeWithFlush() }) {
+                        Text("完成", fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -273,6 +305,42 @@ fun ElderlySettingsDialog(
                             modifier = Modifier.weight(0.6f),
                         )
                     }
+                }
+
+                SectionCard(title = "語言模式（中文／台語 vs 日本語）") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        ElderLanguage.entries.forEach { lang ->
+                            val selected = elderLanguage == lang
+                            if (selected) {
+                                Button(
+                                    onClick = { elderLanguage = lang },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(lang.title, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        elderLanguage = lang
+                                        ElderConfigStore.update(context) { it.copy(language = lang) }
+                                        scope.launch { runCatching { SherpaOfflineAsr.reload(context) } }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(lang.title, fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                    SwitchRow(
+                        title = "語音播報與 AI 回覆跟著語言切換（預設開啟）",
+                        subtitle = "開啟時選日語就整套日語辨識＋日語播報；關閉時只切換語音辨識為日語，播報維持繁體中文",
+                        checked = ttsFollowsLanguage,
+                        onCheckedChange = { ttsFollowsLanguage = it },
+                    )
                 }
 
                 SectionCard(title = "混合辨識（台語補強）") {
@@ -507,12 +575,12 @@ fun ElderlySettingsDialog(
                 }
 
                 Button(
-                    onClick = { saveAll() },
+                    onClick = { closeWithFlush() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp),
                 ) {
-                    Text("儲存並返回長輩極簡大按鈕主畫面", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("返回長輩極簡大按鈕主畫面（設定已自動儲存）", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

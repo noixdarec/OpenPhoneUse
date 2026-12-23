@@ -12,4 +12,6 @@ class HybridAsrTest {
     @Test fun tooSparseUnreliable() = assertTrue(SherpaOfflineAsr.isUnreliable("好", "zh", 5f))
     @Test fun repeatedUnreliable() = assertTrue(SherpaOfflineAsr.isUnreliable("啊啊啊啊啊", "zh", 3f))
     @Test fun veryShortAudioIgnored() = assertFalse(SherpaOfflineAsr.isUnreliable("", "zh", 0.5f))
+    @Test fun japaneseKanaOkInJapaneseMode() = assertFalse(SherpaOfflineAsr.isUnreliable("カメラを開いて", "ja", 3f, isJapanese = true))
+    @Test fun chineseTagUnreliableInJapaneseMode() = assertTrue(SherpaOfflineAsr.isUnreliable("相機", "zh", 3f, isJapanese = true))
 }

@@ -51,11 +51,15 @@ class ElderAccessibilityHooks(
         )
     }
 
-    // --- Galaxy Z Flip 5G Unfold / Screen-Wake Auto-Launch State ---
+    // --- Galaxy Z Flip 5G Unfold / Fold-Shut / Face-Down Stop State ---
     private var screenReceiver: BroadcastReceiver? = null
     private var sensorManager: SensorManager? = null
     private var hingeListener: SensorEventListener? = null
+    private var accelListener: SensorEventListener? = null
     private var wasFoldedClosed = false
+    private var wasUnfoldedOpen = false
+    private var wasFaceUp = true
+    private var faceDownSinceElapsed = 0L
     private var lastUnfoldLaunchElapsed = 0L
 
     // --- Anti-Misclick Guard Cooldown ---
@@ -76,6 +80,10 @@ class ElderAccessibilityHooks(
             runCatching { sensorManager?.unregisterListener(listener) }
         }
         hingeListener = null
+        accelListener?.let { listener ->
+            runCatching { sensorManager?.unregisterListener(listener) }
+        }
+        accelListener = null
     }
 
     /**
@@ -149,17 +157,15 @@ class ElderAccessibilityHooks(
 
         Log.i(TAG, "Anti-misclick guard triggered on $pkg / $cls -> GLOBAL_ACTION_BACK")
         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        ElderTts.speak(service, "為避免誤觸系統設定，已經幫您返回上一頁")
     }
 
     private fun registerUnfoldDetectors() {
-        // 1. Clamshell flip-open screen wake & unlock receiver (works reliably on Galaxy Z Flip 5G Hall sensor!)
+        // 1. Clamshell flip-open screen wake & unlock receiver, plus screen-off (folding shut / power button) immediate stop.
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_ON -> {
                         val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                        // If no keyguard lock is set (common for 80+ visually impaired elders), flipping open Z Flip 5G immediately wakes ready to use!
                         if (km?.isKeyguardLocked != true) {
                             onPhoneUnfoldedOrUnlocked("SCREEN_ON_UNLOCKED")
                         }
@@ -167,12 +173,20 @@ class ElderAccessibilityHooks(
                     Intent.ACTION_USER_PRESENT -> {
                         onPhoneUnfoldedOrUnlocked("USER_PRESENT")
                     }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        // Folding Galaxy Z Flip shut (or locking the screen) immediately stops ongoing speech & tasks.
+                        if (ElderVoiceController.isActiveOrSpeaking()) {
+                            Log.i(TAG, "Screen turned off (fold shut / lock) -> stopping voice & task silently")
+                            ElderVoiceController.stopEverythingSilently(service)
+                        }
+                    }
                 }
             }
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             service.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -181,7 +195,9 @@ class ElderAccessibilityHooks(
         }
         screenReceiver = receiver
 
-        // 2. Hardware Hinge Angle Sensor (Android 11+ Sensor.TYPE_HINGE_ANGLE = 36, if exposed by foldable firmware)
+        // 2. Hardware Hinge Angle Sensor (Android 11+ Sensor.TYPE_HINGE_ANGLE = 36):
+        //    - Unfolding (>= 75 deg): auto-launch home screen
+        //    - Folding shut (< 25 deg): immediately stop active voice / task silently
         val sm = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         sensorManager = sm
         val hingeSensor = sm?.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE)
@@ -189,13 +205,23 @@ class ElderAccessibilityHooks(
             val listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
                     val angle = event.values.firstOrNull() ?: return
-                    if (angle < 35f) {
+                    if (angle < 25f) {
+                        if (wasUnfoldedOpen && ElderVoiceController.isActiveOrSpeaking()) {
+                            Log.i(TAG, "Z Flip folded shut (angle=${angle.toInt()}) -> stopping silently")
+                            ElderVoiceController.stopEverythingSilently(service)
+                        }
                         wasFoldedClosed = true
-                    } else if (wasFoldedClosed && angle >= 75f) {
-                        wasFoldedClosed = false
-                        val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                        if (km?.isKeyguardLocked != true) {
-                            onPhoneUnfoldedOrUnlocked("HINGE_ANGLE_${angle.toInt()}")
+                        wasUnfoldedOpen = false
+                    } else if (angle < 35f) {
+                        wasFoldedClosed = true
+                    } else if (angle >= 75f) {
+                        wasUnfoldedOpen = true
+                        if (wasFoldedClosed) {
+                            wasFoldedClosed = false
+                            val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                            if (km?.isKeyguardLocked != true) {
+                                onPhoneUnfoldedOrUnlocked("HINGE_ANGLE_${angle.toInt()}")
+                            }
                         }
                     }
                 }
@@ -205,6 +231,42 @@ class ElderAccessibilityHooks(
             runCatching {
                 sm.registerListener(listener, hingeSensor, SensorManager.SENSOR_DELAY_NORMAL)
                 hingeListener = listener
+            }
+        }
+
+        // 3. Face-down flip detector (low-power accelerometer): flipping the phone screen-down stops active work & TTS.
+        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (accel != null) {
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (!ElderVoiceController.isActiveOrSpeaking()) {
+                        faceDownSinceElapsed = 0L
+                        val z = event.values.getOrNull(2) ?: return
+                        if (z > -3.0f) wasFaceUp = true
+                        return
+                    }
+                    val z = event.values.getOrNull(2) ?: return
+                    if (z > -3.0f) {
+                        wasFaceUp = true
+                        faceDownSinceElapsed = 0L
+                    } else if (wasFaceUp && z < -7.5f) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (faceDownSinceElapsed == 0L) {
+                            faceDownSinceElapsed = now
+                        } else if (now - faceDownSinceElapsed >= 500L) {
+                            wasFaceUp = false
+                            faceDownSinceElapsed = 0L
+                            Log.i(TAG, "Phone flipped face-down (z=$z) -> stopping silently")
+                            ElderVoiceController.stopEverythingSilently(service)
+                        }
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            runCatching {
+                sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_NORMAL)
+                accelListener = listener
             }
         }
     }

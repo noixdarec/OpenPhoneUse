@@ -79,35 +79,67 @@ object ElderVoiceController {
 
     private var elderConversationId: Long? = null
 
+    /** Returns true while voice recording, transcribing, executing, confirming, or TTS playback is active. */
+    fun isActiveOrSpeaking(): Boolean =
+        _phase.value != Phase.IDLE || ElderTts.speaking.value || AppGraph.runner.running.value
+
     /**
-     * Called when the elder presses down on the giant 60% "按住說話" button.
+     * Immediately stops all active work and cuts off TTS speech without starting a new listening session
+     * (e.g., when the user folds Galaxy Z Flip shut or flips the phone face-down).
+     */
+    fun stopEverythingSilently(context: Context) {
+        if (!isActiveOrSpeaking()) return
+        Log.i(TAG, "stopEverythingSilently triggered (phase=${_phase.value}, speaking=${ElderTts.speaking.value})")
+        cancelCurrentWork(resetToIdle = true)
+        _statusText.value = "已停止"
+    }
+
+    private fun cancelCurrentWork(resetToIdle: Boolean) {
+        ElderTts.stop()
+        keepRecordingFlag.set(false)
+        recordJob?.cancel()
+        recordJob = null
+        watchRunJob?.cancel()
+        watchRunJob = null
+        _pendingConfirm.value?.let { confirm ->
+            _pendingConfirm.value = null
+            runCatching { confirm.onDecision(false) }
+        }
+        if (AppGraph.runner.running.value) {
+            AppGraph.runner.stop()
+        }
+        _rmsLevel.value = 0f
+        if (resetToIdle) {
+            _phase.value = Phase.IDLE
+        }
+    }
+
+    /**
+     * Called when the elder presses down on the giant "按住說話" button.
      * Supports BOTH:
      * - Classic Hold-to-Talk (hold > 450 ms, release to transcribe)
-     * - Quick Tap (< 450 ms): automatically switches into hands-free auto-silence listening (or stops if already listening)!
+     * - Quick Tap (< 450 ms): automatically switches into hands-free auto-silence listening (or finishes if already auto-listening)
+     * - Barge-in: pressing while transcribing, executing, confirming, or speaking immediately cancels current work,
+     *   cuts off TTS, and starts listening for the new command.
      */
     fun onBigButtonPressDown(context: Context) {
         val app = context.applicationContext
-        // If a secondary confirmation is waiting, don't start a competing dictation.
-        if (_phase.value == Phase.CONFIRMING) return
 
-        // If already auto-listening, tapping again finishes recording immediately and transcribes!
+        // If already auto-listening, tapping again finishes recording immediately and transcribes.
         if (_phase.value == Phase.LISTENING_AUTO) {
             keepRecordingFlag.set(false)
             return
         }
-        // If agent is currently executing, tapping stops the current task cleanly.
-        if (_phase.value == Phase.EXECUTING && AppGraph.runner.running.value) {
-            AppGraph.runner.stop()
-            _phase.value = Phase.IDLE
-            _statusText.value = "已停止剛才的動作，請重新按住說話"
-            ElderTts.speak(app, "已為您停止動作")
-            return
+        if (_phase.value == Phase.LISTENING_HOLD) return
+
+        // Barge-in: cut off any ongoing TTS, transcription, confirmation, or running agent task.
+        if (_phase.value != Phase.IDLE || ElderTts.speaking.value || AppGraph.runner.running.value) {
+            cancelCurrentWork(resetToIdle = false)
         }
-        if (_phase.value == Phase.TRANSCRIBING || _phase.value == Phase.LISTENING_HOLD) return
 
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _phase.value = Phase.IDLE
             _statusText.value = "請先允許麥克風權限才能聽您說話"
-            ElderTts.speak(app, "請先允許麥克風權限")
             return
         }
 
@@ -115,7 +147,7 @@ object ElderVoiceController {
         startRecordingSession(app, autoStopOnSilence = false, fromOutsideApp = false, announceVoicePrompt = false)
     }
 
-    /** Called when the elder lifts their finger from the giant 60% button. */
+    /** Called when the elder lifts their finger from the giant button. */
     fun onBigButtonRelease(context: Context) {
         if (_phase.value != Phase.LISTENING_HOLD) return
         val heldMs = SystemClock.elapsedRealtime() - pressStartedElapsed
@@ -137,22 +169,17 @@ object ElderVoiceController {
      */
     fun toggleHandsFreeListening(context: Context, fromOutsideApp: Boolean, spokenPrompt: String? = "請說") {
         val app = context.applicationContext
-        if (_phase.value == Phase.CONFIRMING) return
 
         if (_phase.value == Phase.LISTENING_AUTO || _phase.value == Phase.LISTENING_HOLD) {
-            // Pressing Volume-Down 3s again finishes recording right away!
             keepRecordingFlag.set(false)
             return
         }
-        if (_phase.value == Phase.EXECUTING && AppGraph.runner.running.value) {
-            AppGraph.runner.stop()
-            _phase.value = Phase.IDLE
-            _statusText.value = "已停止動作"
-            ElderTts.speak(app, "已為您停止動作")
-            return
+        if (_phase.value != Phase.IDLE || ElderTts.speaking.value || AppGraph.runner.running.value) {
+            cancelCurrentWork(resetToIdle = false)
         }
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            ElderTts.speak(app, "請先開啟麥克風權限")
+            _phase.value = Phase.IDLE
+            _statusText.value = "請先開啟麥克風權限"
             return
         }
         startRecordingSession(
@@ -198,22 +225,31 @@ object ElderVoiceController {
                     shouldContinue = { keepRecordingFlag.get() },
                 )
 
+                // < 200ms: silently ignore accidental brief touches without cue or speech.
+                if (samples.size < SherpaOfflineAsr.SAMPLE_RATE / 5) {
+                    _phase.value = Phase.IDLE
+                    _statusText.value = "按住上方大按鈕說話\n或長按「音量下鍵 3 秒」說話"
+                    return@launch
+                }
+
                 ElderTts.playStopListeningCue(app)
+                val isJaTts = ElderConfigStore.current(app).effectiveTtsJapanese
+                // 200ms..333ms: brief sound but too short to transcribe -> keep gentle retry prompt.
                 if (samples.size < SherpaOfflineAsr.SAMPLE_RATE / 3) {
                     _phase.value = Phase.IDLE
                     _statusText.value = "沒有聽清楚您的聲音，請再按一次說話"
-                    ElderTts.speak(app, "沒有聽清楚，請再說一次")
+                    ElderTts.speak(app, if (isJaTts) "聞き取れませんでした。もう一度お願いします。" else "沒有聽清楚，請再說一次")
                     return@launch
                 }
 
                 _phase.value = Phase.TRANSCRIBING
-                _statusText.value = "正在離線辨識您的語音…"
+                _statusText.value = "正在辨識語音…"
                 val text = SherpaOfflineAsr.transcribe(app, samples)
 
                 if (text.isBlank()) {
                     _phase.value = Phase.IDLE
                     _statusText.value = "沒有辨識出文字，請靠近麥克風再說一次"
-                    ElderTts.speak(app, "沒有聽清楚，請再說一次")
+                    ElderTts.speak(app, if (isJaTts) "聞き取れませんでした。もう一度お願いします。" else "沒有聽清楚，請再說一次")
                     return@launch
                 }
 
@@ -224,14 +260,14 @@ object ElderVoiceController {
             } catch (e: Throwable) {
                 Log.e(TAG, "Voice recording/transcription error", e)
                 _phase.value = Phase.IDLE
+                // Errors are displayed on screen only, never spoken aloud.
                 _statusText.value = "語音辨識發生錯誤：${e.localizedMessage ?: "請重試"}"
-                ElderTts.speak(app, "語音辨識發生問題，請再試一次")
             }
         }
     }
 
     /**
-     * Routes the offline transcript:
+     * Routes the transcript:
      * 1. Highest-priority offline Emergency SOS check (never touches LLM or network!).
      * 2. Normal daily phone assistance via OpenRouter + AccessibilityService.
      */
@@ -250,22 +286,28 @@ object ElderVoiceController {
         val apiKeyConfigured = checkOpenRouterReady()
         if (!apiKeyConfigured) {
             _phase.value = Phase.IDLE
-            val msg = "請家人先點選右上角齒輪，填入 OpenRouter 金鑰後才能幫您操作手機喔。緊急求救功能仍可正常使用。"
-            _statusText.value = msg
-            ElderTts.speak(app, msg)
+            _statusText.value = "請家人先點選右上角齒輪，填入 OpenRouter 金鑰後才能幫您操作手機。"
             return
         }
         if (!hasAccessibility) {
             _phase.value = Phase.IDLE
-            val msg = "請家人先點選右上角齒輪，開啟無障礙服務權限，我才能幫您點螢幕操作手機。"
-            _statusText.value = msg
-            ElderTts.speak(app, msg)
+            _statusText.value = "請家人先點選右上角齒輪，開啟無障礙服務權限，才能操作手機。"
             return
         }
 
         _phase.value = Phase.EXECUTING
         _statusText.value = "您說：「$transcript」\n正在幫您操作手機…"
-        ElderTts.speakAndAwait(app, "好，正在幫您處理：$transcript", timeoutMs = 5_000L)
+
+        // Short non-blocking acknowledgement: start acting immediately without waiting for TTS to finish.
+        val isJaTts = ElderConfigStore.current(app).effectiveTtsJapanese
+        ElderTts.speak(app, if (isJaTts) "はい" else "好")
+
+        // If a previous task was just interrupted by barge-in, wait briefly for its runner slot to finish cleaning up.
+        if (AppGraph.runner.running.value) {
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                AppGraph.runner.running.first { !it }
+            }
+        }
 
         val source = if (fromOutsideApp) Source.ASSIST else Source.APP
         val launched = AppGraph.runner.send(
@@ -276,7 +318,6 @@ object ElderVoiceController {
         if (!launched) {
             _phase.value = Phase.IDLE
             _statusText.value = "目前正在執行上一項任務，請稍候"
-            ElderTts.speak(app, "正在忙碌中，請稍等一下")
             return
         }
 
@@ -316,6 +357,7 @@ object ElderVoiceController {
                 delay(400)
             }
 
+            val succeeded = AppGraph.runner.lastRunSucceeded
             val convId = AppGraph.runner.activeConversation.value
             if (convId != null) {
                 elderConversationId = convId
@@ -323,10 +365,11 @@ object ElderVoiceController {
                 val lastAssistant = msgs.lastOrNull { it.role == MessageRole.ASSISTANT }?.text?.trim()
                 if (!lastAssistant.isNullOrBlank()) {
                     _statusText.value = lastAssistant
-                    if (_phase.value != Phase.CONFIRMING) {
+                    // Only speak normal completed replies; never speak error/failure messages aloud.
+                    if (succeeded && _phase.value != Phase.CONFIRMING) {
                         ElderTts.speak(app, lastAssistant)
                     }
-                } else {
+                } else if (succeeded) {
                     _statusText.value = "已經幫您完成操作"
                 }
             }

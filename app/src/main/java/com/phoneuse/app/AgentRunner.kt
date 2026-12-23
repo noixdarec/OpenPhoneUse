@@ -150,6 +150,11 @@ class AgentRunner(
     private val runSlot = RunSlot()
     val running: StateFlow<Boolean> = runSlot.running
 
+    /** Whether the most recently finished run completed normally (not failed or cancelled). */
+    @Volatile
+    var lastRunSucceeded: Boolean = true
+        private set
+
     private val _activeConversation = MutableStateFlow<Long?>(null)
 
     /** The conversation of the current run, or of the last run once it ended. */
@@ -447,13 +452,15 @@ class AgentRunner(
             // Built from settings only (not from where the message came from): a card run's instructions and
             // tools match a typed run's, and remember is refused there instead. Toggling memory, web search
             // or a connector failing still changes them, and costs that message its cache hit.
-            val isElderly = com.phoneuse.elder.ElderConfigStore.current(context).elderlyModeEnabled
+            val elderCfg = com.phoneuse.elder.ElderConfigStore.current(context)
+            val isElderly = elderCfg.elderlyModeEnabled
             val instructions = AgentPrompt.build(
                 personalization,
                 policy.inject,
                 policy.offerRemember,
                 settings.webSearch.first(),
                 elderlyMode = isElderly,
+                elderlyJapanese = elderCfg.effectiveTtsJapanese,
             )
             val memoryNote = AgentPrompt.memoryNote(chosen, policy.inject)
             val title = chats.conversations().first().firstOrNull { it.id == id }?.title
@@ -794,11 +801,13 @@ class AgentRunner(
         _streamingText.value = ""
         _liveSteps.value = emptyList()
         _liveWebSearch.value = ReplyExtras.NONE
+        lastRunSucceeded = (e.outcome == RunOutcome.FINISHED && !e.cancelled)
         // A run from the chat that operated another app brings the chat back, showing the reply.
         val usedDevice = e.deviceUsed && !uiVisible.value
         val shouldReturn = ReturnPolicy.shouldReturn(e.source, usedDevice, e.stayInApp, e.outcome)
+        val isElderly = com.phoneuse.elder.ElderConfigStore.current(context).elderlyModeEnabled
         // Finish any open dictation before bringing another activity forward or reading the reply aloud.
-        val last = e.overlay.release(if (e.cancelled || shouldReturn) 0 else RESULT_LINGER_MS, runJob)
+        val last = e.overlay.release(if (e.cancelled || shouldReturn || isElderly) 0 else RESULT_LINGER_MS, runJob)
         if (id != null && answer != null && !e.cancelled && e.source != Source.ROUTINE) {
             guarded("read aloud") {
                 if (settings.readAloud.first()) ReadAloud.speak(context, answer, settings.voiceLanguage.first().tag)

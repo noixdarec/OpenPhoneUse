@@ -55,6 +55,23 @@ enum class OfflineAsrChoice(
     ),
 }
 
+enum class ElderLanguage(
+    val title: String,
+    val senseVoiceCode: String,
+    val yatingPipeline: String,
+) {
+    ZH_TW(
+        title = "中文／台語（預設）",
+        senseVoiceCode = "",
+        yatingPipeline = "asr-zh-tw-std",
+    ),
+    JA(
+        title = "日本語（日語）",
+        senseVoiceCode = "ja",
+        yatingPipeline = "asr-jp-std",
+    ),
+}
+
 data class EmergencyContact(
     val name: String,
     val phone: String,
@@ -71,6 +88,9 @@ data class ElderConfig(
     val contact2Name: String = "第二緊急聯絡人",
     val contact2Phone: String = "",
     val asrChoice: OfflineAsrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN,
+    val language: ElderLanguage = ElderLanguage.ZH_TW,
+    /** When true (default), TTS and AI replies switch together with [language]; when false, TTS stays Traditional Chinese. */
+    val ttsFollowsLanguage: Boolean = true,
     val ttsSpeechRate: Float = 0.85f,
     /** Hybrid ASR: fast SenseVoice first, re-run with downloaded Breeze when the result looks unreliable. */
     val hybridAsr: Boolean = true,
@@ -85,6 +105,9 @@ data class ElderConfig(
     /** Accessibility guard against accidentally changing system settings. */
     val protectSystemSettings: Boolean = true,
 ) {
+    val effectiveTtsJapanese: Boolean
+        get() = language == ElderLanguage.JA && ttsFollowsLanguage
+
     val primaryContact: EmergencyContact?
         get() = EmergencyContact(contact1Name.ifBlank { "家人" }, contact1Phone).takeIf { it.isConfigured }
 
@@ -145,6 +168,8 @@ object ElderConfigStore {
             .putString("contact2_name", updated.contact2Name.trim())
             .putString("contact2_phone", updated.contact2Phone.trim())
             .putString("asr_choice", updated.asrChoice.name)
+            .putString("elder_language", updated.language.name)
+            .putBoolean("tts_follows_language", updated.ttsFollowsLanguage)
             .putFloat("tts_speech_rate", updated.ttsSpeechRate.coerceIn(0.6f, 1.2f))
             .putBoolean("launch_on_unfold", updated.launchOnUnfold)
             .putBoolean("hybrid_asr", updated.hybridAsr)
@@ -183,6 +208,9 @@ object ElderConfigStore {
         val choiceName = prefs.getString("asr_choice", OfflineAsrChoice.SENSE_VOICE_BUILTIN.name)
         val choice = OfflineAsrChoice.entries.firstOrNull { it.name == choiceName }
             ?: OfflineAsrChoice.SENSE_VOICE_BUILTIN
+        val langName = prefs.getString("elder_language", ElderLanguage.ZH_TW.name)
+        val language = ElderLanguage.entries.firstOrNull { it.name == langName }
+            ?: ElderLanguage.ZH_TW
         return ElderConfig(
             elderlyModeEnabled = prefs.getBoolean("elderly_mode_enabled", true),
             openRouterModel = prefs.getString("openrouter_model", DEFAULT_OPENROUTER_MODEL)
@@ -192,6 +220,8 @@ object ElderConfigStore {
             contact2Name = prefs.getString("contact2_name", "第二緊急聯絡人").orEmpty(),
             contact2Phone = prefs.getString("contact2_phone", "").orEmpty(),
             asrChoice = choice,
+            language = language,
+            ttsFollowsLanguage = prefs.getBoolean("tts_follows_language", true),
             ttsSpeechRate = prefs.getFloat("tts_speech_rate", 0.85f).coerceIn(0.6f, 1.2f),
             launchOnUnfold = prefs.getBoolean("launch_on_unfold", true),
             hybridAsr = prefs.getBoolean("hybrid_asr", true),

@@ -144,61 +144,64 @@ class OverlayManager(private val service: PhoneUseAccessibilityService) : Overla
         border = borderView
         borderParams = gp
 
-        val dp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            DOCK_BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = dockGravity
-            @Suppress("DEPRECATION") // the replacement (setFitInsetsTypes) does not cover IME resizing on API 30
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            title = "PhoneUse dock"
-        }
-        val draft = PanelDraft(conversationId)
-        panelDraft = draft
-        val dockView = composeView {
-            val s by state.collectAsState()
-            val clears by focusClears.collectAsState()
-            val handoff = s.card as? DockCard.HandOff
-            SideEffect { setHandoff(handoff?.id) }
-            DockContent(
-                state = s,
-                draft = draft.value,
-                onDraftChange = { draft.value = it },
-                focusClears = clears,
-                onStop = { onStop() },
-                onSubmit = { card ->
-                    shown && !closing && card == state.value.card && draft.submit { text ->
-                        submitDockText(card, text, onCardResult, onSteer)
-                    }
-                },
-                onCardResult = { id, result -> onCardResult(id, result) },
-                onInputFocus = { setInputFocusable(it) },
-                onVoice = { startVoice(draft::appendSpeech) },
-                onMoveHandoff = {
-                    if (handoff != null && state.value.card == handoff) moveHandoff()
-                },
-                handoffSize = handoffSize,
-                collapsed = dockCollapsed,
-                onCollapse = { dockCollapsed = it },
-                atTop = dockAtTop,
-                onMovePanel = {
-                    if (shown && !closing && state.value.card !is DockCard.HandOff && handoffId == null) {
-                        dockAtTop = !dockAtTop
-                        dp.gravity = dockGravity
-                        applyState()
-                    }
-                },
-            )
-        }
-        wm.addView(dockView, dp)
-        dock = dockView
-        dockParams = dp
-        dockFitInsets = dp.fitInsetsTypes
-        dockView.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (r - l != oldR - oldL || b - t != oldB - oldT) positionHandoff()
+        val isElderlyMode = com.phoneuse.elder.ElderConfigStore.current(service).elderlyModeEnabled
+        if (!isElderlyMode) {
+            val dp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                DOCK_BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = dockGravity
+                @Suppress("DEPRECATION") // the replacement (setFitInsetsTypes) does not cover IME resizing on API 30
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                title = "PhoneUse dock"
+            }
+            val draft = PanelDraft(conversationId)
+            panelDraft = draft
+            val dockView = composeView {
+                val s by state.collectAsState()
+                val clears by focusClears.collectAsState()
+                val handoff = s.card as? DockCard.HandOff
+                SideEffect { setHandoff(handoff?.id) }
+                DockContent(
+                    state = s,
+                    draft = draft.value,
+                    onDraftChange = { draft.value = it },
+                    focusClears = clears,
+                    onStop = { onStop() },
+                    onSubmit = { card ->
+                        shown && !closing && card == state.value.card && draft.submit { text ->
+                            submitDockText(card, text, onCardResult, onSteer)
+                        }
+                    },
+                    onCardResult = { id, result -> onCardResult(id, result) },
+                    onInputFocus = { setInputFocusable(it) },
+                    onVoice = { startVoice(draft::appendSpeech) },
+                    onMoveHandoff = {
+                        if (handoff != null && state.value.card == handoff) moveHandoff()
+                    },
+                    handoffSize = handoffSize,
+                    collapsed = dockCollapsed,
+                    onCollapse = { dockCollapsed = it },
+                    atTop = dockAtTop,
+                    onMovePanel = {
+                        if (shown && !closing && state.value.card !is DockCard.HandOff && handoffId == null) {
+                            dockAtTop = !dockAtTop
+                            dp.gravity = dockGravity
+                            applyState()
+                        }
+                    },
+                )
+            }
+            wm.addView(dockView, dp)
+            dock = dockView
+            dockParams = dp
+            dockFitInsets = dp.fitInsetsTypes
+            dockView.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+                if (r - l != oldR - oldL || b - t != oldB - oldT) positionHandoff()
+            }
         }
 
         displayManager.registerDisplayListener(displayListener, main)

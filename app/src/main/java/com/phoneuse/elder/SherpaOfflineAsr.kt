@@ -55,6 +55,7 @@ object SherpaOfflineAsr {
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var loadedChoice: OfflineAsrChoice? = null
+    private var loadedLanguage: ElderLanguage? = null
     private var recognizer: OfflineRecognizer? = null
 
     private val _ready = MutableStateFlow(false)
@@ -100,10 +101,13 @@ object SherpaOfflineAsr {
     }
 
     private suspend fun ensureLoadedUnlocked(app: Context): OfflineRecognizer = withContext(Dispatchers.IO) {
-        val desired = ElderConfigStore.current(app).asrChoice
+        val cfg = ElderConfigStore.current(app)
+        val desired = cfg.asrChoice
+        val desiredLang = cfg.language
         val effective = if (isModelDownloaded(app, desired)) desired else OfflineAsrChoice.SENSE_VOICE_BUILTIN
         recognizer?.let { existing ->
-            if (loadedChoice == effective) return@withContext existing
+            val langMatches = effective != OfflineAsrChoice.SENSE_VOICE_BUILTIN || loadedLanguage == desiredLang
+            if (loadedChoice == effective && langMatches) return@withContext existing
         }
         releaseUnlocked()
         _ready.value = false
@@ -114,7 +118,7 @@ object SherpaOfflineAsr {
         }
         try {
             val rec = when (effective) {
-                OfflineAsrChoice.SENSE_VOICE_BUILTIN -> buildSenseVoiceRecognizer(app)
+                OfflineAsrChoice.SENSE_VOICE_BUILTIN -> buildSenseVoiceRecognizer(app, desiredLang)
                 OfflineAsrChoice.BREEZE_ASR_26_TAIGI,
                 OfflineAsrChoice.BREEZE_ASR_25_TW -> {
                     try {
@@ -122,7 +126,7 @@ object SherpaOfflineAsr {
                     } catch (e: Throwable) {
                         Log.e(TAG, "Whisper model failed to load, falling back to built-in SenseVoice", e)
                         ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
-                        buildSenseVoiceRecognizer(app)
+                        buildSenseVoiceRecognizer(app, desiredLang)
                     }
                 }
             }
@@ -130,6 +134,7 @@ object SherpaOfflineAsr {
             loadedChoice = ElderConfigStore.current(app).asrChoice.let {
                 if (isModelDownloaded(app, it)) it else OfflineAsrChoice.SENSE_VOICE_BUILTIN
             }
+            loadedLanguage = desiredLang
             _ready.value = true
             rec
         } finally {
@@ -137,14 +142,14 @@ object SherpaOfflineAsr {
         }
     }
 
-    private fun buildSenseVoiceRecognizer(app: Context): OfflineRecognizer {
+    private fun buildSenseVoiceRecognizer(app: Context, elderLanguage: ElderLanguage): OfflineRecognizer {
         val dir = modelDir(app, OfflineAsrChoice.SENSE_VOICE_BUILTIN).apply { mkdirs() }
         val modelFile = copyAssetOnce(app, "sherpa-onnx/sense-voice/model.int8.onnx", File(dir, "model.int8.onnx"))
         val tokensFile = copyAssetOnce(app, "sherpa-onnx/sense-voice/tokens.txt", File(dir, "tokens.txt"))
 
         val svConfig = OfflineSenseVoiceModelConfig().apply {
             model = modelFile.absolutePath
-            language = "" // Auto-detect Mandarin / English / Cantonese / code-switching
+            language = elderLanguage.senseVoiceCode // "" = auto-detect zh/en/yue; "ja" = Japanese
             useInverseTextNormalization = true
         }
         val modelConfig = OfflineModelConfig().apply {
@@ -211,38 +216,42 @@ object SherpaOfflineAsr {
         return dest
     }
 
-    /** Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` completely offline. */
+    /** Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` completely offline (or via Yating when configured). */
     suspend fun transcribe(context: Context, samples: FloatArray): String = withContext(Dispatchers.IO) {
-        if (samples.size < SAMPLE_RATE / 4) return@withContext ""
+        if (samples.size < SAMPLE_RATE / 5) return@withContext ""
         // Cap to 28.5 seconds so Whisper models never truncate silently at 30.000s
         val maxSamples = (SAMPLE_RATE * 28.5).toInt()
         val clipped = if (samples.size > maxSamples) samples.copyOf(maxSamples) else samples
         val app = context.applicationContext
         mutex.withLock {
             val cfg = ElderConfigStore.current(app)
+            val pipeline = cfg.language.yatingPipeline
+            val isJapanese = cfg.language == ElderLanguage.JA
             if (cfg.yatingFirst && cfg.yatingApiKey.isNotBlank()) {
-                val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped)
+                val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
                 if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
                 Log.i(TAG, "Yating-first failed or empty, falling back to on-device engines")
             }
             val rec = ensureLoadedUnlocked(app)
             val primary = decodeWith(rec, clipped)
             val isSense = loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN
-            if (cfg.hybridAsr && isSense && looksUnreliable(primary, clipped.size)) {
+            if (cfg.hybridAsr && isSense && looksUnreliable(primary, clipped.size, isJapanese)) {
                 Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}')")
-                // 1) Yating cloud (fast, Taiwan-accent aware) when a key is configured and network works
+                // 1) Yating cloud (fast, Taiwan/Japanese pipeline) when a key is configured and network works
                 if (cfg.yatingApiKey.isNotBlank() && !cfg.yatingFirst) {
-                    val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped)
+                    val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
                     if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
                 }
-                // 2) Downloaded Breeze (offline, slower)
-                val backup = backupChoice(app)
-                if (backup != null) {
-                    val second = runCatching { decodeWith(ensureBackupUnlocked(app, backup), clipped) }
-                        .onFailure { Log.e(TAG, "Backup ASR failed", it) }
-                        .getOrNull()
-                    scheduleBackupRelease()
-                    if (second != null && second.text.isNotBlank()) return@withLock second.text
+                // 2) Downloaded Breeze (offline, slower; Chinese/Taiwanese only)
+                if (!isJapanese) {
+                    val backup = backupChoice(app)
+                    if (backup != null) {
+                        val second = runCatching { decodeWith(ensureBackupUnlocked(app, backup), clipped) }
+                            .onFailure { Log.e(TAG, "Backup ASR failed", it) }
+                            .getOrNull()
+                        scheduleBackupRelease()
+                        if (second != null && second.text.isNotBlank()) return@withLock second.text
+                    }
                 }
             }
             primary.text
@@ -298,18 +307,23 @@ object SherpaOfflineAsr {
     }
 
     /**
-     * SenseVoice exposes no confidence score, so use cheap heuristics that flag likely Taiwanese-Hokkien misreads.
+     * SenseVoice exposes no confidence score, so use cheap heuristics that flag likely misreads.
      * Pure function on text/lang/length so it is unit-testable.
      */
-    private fun looksUnreliable(r: Decoded, sampleCount: Int): Boolean =
-        isUnreliable(r.text, r.lang, sampleCount / SAMPLE_RATE.toFloat())
+    private fun looksUnreliable(r: Decoded, sampleCount: Int, isJapanese: Boolean = false): Boolean =
+        isUnreliable(r.text, r.lang, sampleCount / SAMPLE_RATE.toFloat(), isJapanese)
 
-    internal fun isUnreliable(text: String, lang: String, seconds: Float): Boolean {
+    internal fun isUnreliable(text: String, lang: String, seconds: Float, isJapanese: Boolean = false): Boolean {
         if (seconds < 0.8f) return false
         val t = text.filter { !it.isWhitespace() && it !in "，。？！、,.?!" }
         if (t.isEmpty()) return true
-        if (lang.isNotEmpty() && lang !in setOf("zh", "en")) return true
-        if (Regex("[\\u3040-\\u30ff\\uac00-\\ud7af]").containsMatchIn(t)) return true
+        if (isJapanese) {
+            if (lang.isNotEmpty() && lang !in setOf("ja", "en")) return true
+            if (Regex("[\\uac00-\\ud7af]").containsMatchIn(t)) return true
+        } else {
+            if (lang.isNotEmpty() && lang !in setOf("zh", "en")) return true
+            if (Regex("[\\u3040-\\u30ff\\uac00-\\ud7af]").containsMatchIn(t)) return true
+        }
         if (seconds >= 2f && t.length / seconds < 1.0f) return true
         if (Regex("(.)\\1{3,}").containsMatchIn(t)) return true
         return false
@@ -324,6 +338,7 @@ object SherpaOfflineAsr {
         runCatching { recognizer?.release() }
         recognizer = null
         loadedChoice = null
+        loadedLanguage = null
         _ready.value = false
         releaseBackupUnlocked()
     }

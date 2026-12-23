@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.launch
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -214,11 +215,11 @@ fun ElderlyHomeScreen(
                 }
             }
 
-            // Upper 60%: Giant "按住說話" Button (Hold-to-Talk + quick Tap-to-Talk)
+            // Upper 70%: Giant "按住說話" Button (Hold-to-Talk + quick Tap-to-Talk + Barge-in)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.60f)
+                    .weight(0.70f)
                     .clip(RoundedCornerShape(32.dp))
                     .background(talkBgColor)
                     .border(
@@ -285,44 +286,86 @@ fun ElderlyHomeScreen(
                 }
             }
 
-            // Lower 30%: Vivid Red "緊急求救" Button (Immediate Offline SOS)
-            Button(
-                onClick = {
-                    EmergencySosExecutor.trigger(context, "按下紅色緊急求救按鈕")
-                },
-                shape = RoundedCornerShape(32.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = SosCrimson,
-                    contentColor = TextPureWhite,
-                ),
-                border = BorderStroke(4.dp, SosBorder),
+            // Lower 20%: Compact Red "緊急求救" Button — requires 2-second hold to prevent accidental taps.
+            var sosHoldProgress by remember { mutableStateOf(0f) }
+            var sosHint by remember { mutableStateOf<String?>(null) }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.30f)
+                    .weight(0.20f)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(SosCrimson)
+                    .border(BorderStroke(4.dp, SosBorder), RoundedCornerShape(28.dp))
                     .semantics {
-                        contentDescription = "緊急求救按鈕，點擊立即免持直撥緊急聯絡人並發送定位簡訊"
+                        role = Role.Button
+                        contentDescription = "緊急求救按鈕，長按 2 秒立即免持直撥緊急聯絡人並發送定位簡訊"
+                    }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            sosHint = null
+                            val startMs = android.os.SystemClock.elapsedRealtime()
+                            var fired = false
+                            val progressJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                                while (true) {
+                                    val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+                                    val p = (elapsed / 2000f).coerceIn(0f, 1f)
+                                    sosHoldProgress = p
+                                    if (p >= 1f) {
+                                        fired = true
+                                        EmergencySosExecutor.trigger(context, "長按紅色緊急求救按鈕 2 秒")
+                                        break
+                                    }
+                                    kotlinx.coroutines.delay(30L)
+                                }
+                            }
+                            waitForUpOrCancellation()
+                            progressJob.cancel()
+                            sosHoldProgress = 0f
+                            if (!fired) {
+                                sosHint = "請長按 2 秒才會求救"
+                            }
+                        }
                     },
+                contentAlignment = Alignment.Center,
             ) {
+                if (sosHoldProgress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .align(Alignment.CenterStart),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(sosHoldProgress)
+                                .fillMaxSize()
+                                .background(Color(0x88FF1744)),
+                        )
+                    }
+                }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 ) {
                     Text(
-                        text = "🚨 緊急求救",
+                        text = if (sosHoldProgress > 0f) "🚨 繼續按住求救…" else "🚨 緊急求救（長按 2 秒）",
                         color = TextPureWhite,
-                        fontSize = 38.sp,
-                        lineHeight = 44.sp,
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     val primaryName = config.primaryContact?.name ?: "緊急聯絡人"
                     Text(
-                        text = "立即擴音直撥 $primaryName ＋ 發送定位",
+                        text = sosHint ?: "按住 2 秒擴音直撥 $primaryName ＋ 發送定位",
                         color = TextWarmYellow,
-                        fontSize = 22.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

@@ -37,10 +37,14 @@ object YatingAsr {
         .build()
 
     /** Returns recognized text, or null on any failure (no network, bad key, timeout). */
-    suspend fun transcribe(apiKey: String, samples: FloatArray): String? = withContext(Dispatchers.IO) {
+    suspend fun transcribe(
+        apiKey: String,
+        samples: FloatArray,
+        pipeline: String = PIPELINE,
+    ): String? = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext null
         try {
-            val token = fetchToken(apiKey.trim()) ?: return@withContext null
+            val token = fetchToken(apiKey.trim(), pipeline.ifBlank { PIPELINE }) ?: return@withContext null
             val pcm = toPcm16(samples)
             val seconds = samples.size / 16_000.0
             withTimeoutOrNull(((seconds / 3.0) + 12.0).times(1000).toLong()) { stream(token, pcm) }
@@ -50,8 +54,8 @@ object YatingAsr {
         }
     }
 
-    private fun fetchToken(key: String): String? {
-        val body = JSONObject().put("pipeline", PIPELINE).toString()
+    private fun fetchToken(key: String, pipeline: String): String? {
+        val body = JSONObject().put("pipeline", pipeline).toString()
             .toRequestBody("application/json".toMediaType())
         val req = Request.Builder().url(TOKEN_URL).addHeader("key", key).post(body).build()
         client.newCall(req).execute().use { resp: Response ->

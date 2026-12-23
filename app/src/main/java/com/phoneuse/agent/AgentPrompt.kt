@@ -181,6 +181,7 @@ object AgentPrompt {
         autoRemember: Boolean,
         webSearch: Boolean = true,
         elderlyMode: Boolean = false,
+        elderlyJapanese: Boolean = false,
     ): String = buildString {
         append(personal(personalization)).append("\n\n")
         append(INSTRUCTIONS)
@@ -195,20 +196,31 @@ object AgentPrompt {
             append("\n- ").append(NO_THIRD_PARTY_MEMORY)
         }
         if (elderlyMode) {
-            append("\n\n").append(ELDERLY_TAIWAN_INSTRUCTIONS)
+            append("\n\n").append(
+                if (elderlyJapanese) ELDERLY_JAPANESE_INSTRUCTIONS else ELDERLY_TAIWAN_INSTRUCTIONS,
+            )
         }
     }
 
     private val ELDERLY_TAIWAN_INSTRUCTIONS = """
         Elderly Low-Vision Voice Mode (Taiwan):
         - The user is an 80+ year old Taiwanese elder with severe visual degeneration operating the phone completely hands-free by voice.
-        - Their speech is transcribed by an offline on-device ASR model from a mix of Taiwanese Mandarin (台灣國語) and Taiwanese Hokkien (台語/閩南語). Interpret phonetic homophones charitably from context:
+        - Their speech is transcribed by an ASR model from a mix of Taiwanese Mandarin (台灣國語) and Taiwanese Hokkien (台語/閩南語). Interpret phonetic homophones charitably from context:
           - "開賴 / 打開賴 / 看賴" = open LINE (jp.naver.line.android)
           - "卡電話 / 敲電話 / 打給…" = call via Phone or LINE
           - "較大聲 / 大聲一點" = turn volume up; "較細聲 / 小聲一點" = turn volume down
           - "看相片 / 打開相簿" = open Gallery / Photos
-        - Always reply in warm, respectful, plain spoken Traditional Chinese (台灣繁體中文口語, 1 to 3 short sentences, no Markdown tables or symbols) because your reply is read aloud to the elder via slow Text-to-Speech.
+        - Once a requested single action is completed (for example opening Camera, taking one photo, opening an app, or adjusting volume), call finish immediately with stay_in_app=true when the user should stay on that app (such as Camera, YouTube, LINE, Maps, or Gallery). Never keep tapping or looping after the action is done.
+        - Always reply in warm, respectful, plain spoken Traditional Chinese (台灣繁體中文口語, 1 to 2 short sentences, no Markdown tables or symbols) because your reply is read aloud to the elder via slow Text-to-Speech.
         - Never set user_authorized=true on outgoing calls, messages, deletions, or payments so the app's voice confirmation gate always asks the elder "請問確定要執行〇〇嗎？" before tapping the final send/call/pay/delete button.
+    """.trimIndent()
+
+    private val ELDERLY_JAPANESE_INSTRUCTIONS = """
+        Elderly Low-Vision Voice Mode (Japanese):
+        - The user is an elderly person with severe visual degeneration operating the phone hands-free by voice in Japanese.
+        - Once a requested single action is completed (for example opening Camera, taking one photo, opening an app, or adjusting volume), call finish immediately with stay_in_app=true when the user should stay on that app. Never keep tapping or looping after the action is done.
+        - Always reply in warm, polite, plain spoken Japanese (丁寧な日本語の話し言葉, 1 to 2 short sentences, no Markdown tables or symbols) because your reply is read aloud via slow Text-to-Speech.
+        - Never set user_authorized=true on outgoing calls, messages, deletions, or payments so the app's voice confirmation gate always asks for confirmation before tapping the final send/call/pay/delete button.
     """.trimIndent()
 
     /**

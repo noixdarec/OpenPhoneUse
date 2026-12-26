@@ -182,6 +182,7 @@ object AgentPrompt {
         webSearch: Boolean = true,
         elderlyMode: Boolean = false,
         elderlyJapanese: Boolean = false,
+        pronunciationGlossary: String = "",
     ): String = buildString {
         append(personal(personalization)).append("\n\n")
         append(INSTRUCTIONS)
@@ -199,6 +200,9 @@ object AgentPrompt {
             append("\n\n").append(
                 if (elderlyJapanese) ELDERLY_JAPANESE_INSTRUCTIONS else ELDERLY_TAIWAN_INSTRUCTIONS,
             )
+            if (pronunciationGlossary.isNotBlank()) {
+                append("\n\n").append(pronunciationGlossary)
+            }
         }
     }
 

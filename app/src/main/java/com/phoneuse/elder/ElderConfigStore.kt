@@ -72,6 +72,13 @@ enum class ElderLanguage(
     ),
 }
 
+data class PronunciationRule(
+    val heard: String,
+    val meaning: String,
+) {
+    val isValid: Boolean get() = heard.isNotBlank() && meaning.isNotBlank()
+}
+
 data class EmergencyContact(
     val name: String,
     val phone: String,
@@ -92,6 +99,12 @@ data class ElderConfig(
     /** When true (default), TTS and AI replies switch together with [language]; when false, TTS stays Traditional Chinese. */
     val ttsFollowsLanguage: Boolean = true,
     val ttsSpeechRate: Float = 0.85f,
+    /** Android TTS Voice.name override; blank = system default voice for the active language. */
+    val ttsVoiceName: String = "",
+    /** Android TTS pitch (1.0f = normal, <1.0 deeper, >1.0 brighter). */
+    val ttsPitch: Float = 1.0f,
+    /** Custom accent / contact pronunciation aliases (heard phrase -> actual contact or Chinese meaning). */
+    val pronunciationRules: List<PronunciationRule> = emptyList(),
     /** Hybrid ASR: fast SenseVoice first, re-run with downloaded Breeze when the result looks unreliable. */
     val hybridAsr: Boolean = true,
     /** Yating cloud ASR API key (optional backup for Taiwanese). Blank = disabled. */
@@ -171,6 +184,9 @@ object ElderConfigStore {
             .putString("elder_language", updated.language.name)
             .putBoolean("tts_follows_language", updated.ttsFollowsLanguage)
             .putFloat("tts_speech_rate", updated.ttsSpeechRate.coerceIn(0.6f, 1.2f))
+            .putString("tts_voice_name", updated.ttsVoiceName.trim())
+            .putFloat("tts_pitch", updated.ttsPitch.coerceIn(0.70f, 1.35f))
+            .putString("pronunciation_rules_json", encodePronunciationRules(updated.pronunciationRules))
             .putBoolean("launch_on_unfold", updated.launchOnUnfold)
             .putBoolean("hybrid_asr", updated.hybridAsr)
             .putString("yating_api_key", updated.yatingApiKey.trim())
@@ -179,6 +195,66 @@ object ElderConfigStore {
             .putBoolean("protect_system_settings", updated.protectSystemSettings)
             .apply()
         _state.value = readFromPrefs(prefs)
+    }
+
+    /**
+     * Deterministically replaces known misheard Taiwanese/accented phrases with their configured meanings.
+     * Longer phrases are applied first so specific full names win over substrings.
+     */
+    fun applyPronunciationRules(raw: String, rules: List<PronunciationRule>): String {
+        if (raw.isBlank() || rules.isEmpty()) return raw
+        var out = raw
+        val sorted = rules
+            .map { PronunciationRule(it.heard.trim(), it.meaning.trim()) }
+            .filter { it.isValid && !it.heard.equals(it.meaning, ignoreCase = true) }
+            .sortedByDescending { it.heard.length }
+        for (rule in sorted) {
+            out = out.replace(rule.heard, rule.meaning, ignoreCase = true)
+        }
+        return out
+    }
+
+    /** Formats custom pronunciation mappings for the LLM system prompt so near-homophones also resolve reliably. */
+    fun formatPronunciationGlossary(rules: List<PronunciationRule>): String {
+        val valid = rules
+            .map { PronunciationRule(it.heard.trim(), it.meaning.trim()) }
+            .filter { it.isValid }
+        if (valid.isEmpty()) return ""
+        return buildString {
+            append("Custom pronunciation & contact alias glossary (configured by the user; also match close homophones):")
+            for (r in valid) {
+                append("\n- \"").append(r.heard).append("\" -> \"").append(r.meaning).append("\"")
+            }
+        }
+    }
+
+    internal fun encodePronunciationRules(rules: List<PronunciationRule>): String {
+        val arr = org.json.JSONArray()
+        for (r in rules) {
+            val h = r.heard.trim()
+            val m = r.meaning.trim()
+            if (h.isNotEmpty() && m.isNotEmpty()) {
+                arr.put(org.json.JSONObject().put("heard", h).put("meaning", m))
+            }
+        }
+        return arr.toString()
+    }
+
+    internal fun decodePronunciationRules(json: String?): List<PronunciationRule> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val h = o.optString("heard").trim()
+                    val m = o.optString("meaning").trim()
+                    if (h.isNotEmpty() && m.isNotEmpty()) {
+                        add(PronunciationRule(h, m))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -223,6 +299,9 @@ object ElderConfigStore {
             language = language,
             ttsFollowsLanguage = prefs.getBoolean("tts_follows_language", true),
             ttsSpeechRate = prefs.getFloat("tts_speech_rate", 0.85f).coerceIn(0.6f, 1.2f),
+            ttsVoiceName = prefs.getString("tts_voice_name", "").orEmpty(),
+            ttsPitch = prefs.getFloat("tts_pitch", 1.0f).coerceIn(0.70f, 1.35f),
+            pronunciationRules = decodePronunciationRules(prefs.getString("pronunciation_rules_json", null)),
             launchOnUnfold = prefs.getBoolean("launch_on_unfold", true),
             hybridAsr = prefs.getBoolean("hybrid_asr", true),
             yatingApiKey = prefs.getString("yating_api_key", "").orEmpty(),

@@ -7,8 +7,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,14 +69,16 @@ import com.phoneuse.app.AuthMode
 import com.phoneuse.service.PhoneUseAccessibilityService
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Full-screen family setup dialog opened via the subtle top-right ⚙️ gear icon on [ElderlyHomeScreen].
  * Houses:
- * - One-tap permission checks (Mic/Call/SMS/Location, Accessibility Service, Battery Unrestricted, Digital Assistant)
+ * - One-tap permission checks (Mic/Call/SMS/Contacts/Location, Accessibility Service, Battery Unrestricted, Digital Assistant)
  * - Emergency Contact 1 & 2 (Phone + Label)
+ * - Custom pronunciation & contact alias table (voice test -> print heard phrase -> map to real contact/meaning)
  * - Galaxy Z Flip 5G unfold auto-launch & zero-touch auto-listen switches
- * - OpenRouter API Key + Custom Model Name (default `openai/gpt-6-luna`)
+ * - OpenRouter API Key + Custom Model Name (default `openai/gpt-6-luna`) + TTS Voice & Pitch selector
  * - Offline ASR Model selector + One-Tap Resumable Downloader for MediaTek `Breeze-ASR-26` (Taigi+Mandarin) & `Breeze-ASR-25`
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -87,6 +93,8 @@ fun ElderlySettingsDialog(
     val config by ElderConfigStore.state.collectAsState()
     val accessibilityOn by PhoneUseAccessibilityService.connected.collectAsState()
     val downloadStatus by ElderModelDownloader.status.collectAsState()
+    val availableVoices by ElderTts.availableVoices.collectAsState()
+    val activeTtsEngine by ElderTts.activeEnginePackage.collectAsState()
 
     var apiKey by remember { mutableStateOf("") }
     var apiKeyLoaded by remember { mutableStateOf(false) }
@@ -97,6 +105,15 @@ fun ElderlySettingsDialog(
     var contact2Name by remember { mutableStateOf(config.contact2Name) }
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
+    var ttsVoiceName by remember { mutableStateOf(config.ttsVoiceName) }
+    var ttsPitch by remember { mutableFloatStateOf(config.ttsPitch) }
+    var pronunciationRules by remember { mutableStateOf(config.pronunciationRules) }
+    var draftHeard by remember { mutableStateOf("") }
+    var draftMeaning by remember { mutableStateOf("") }
+    var sampleRecording by remember { mutableStateOf(false) }
+    var sampleTranscribing by remember { mutableStateOf(false) }
+    val sampleKeepRecording = remember { AtomicBoolean(false) }
+
     var elderLanguage by remember { mutableStateOf(config.language) }
     var ttsFollowsLanguage by remember { mutableStateOf(config.ttsFollowsLanguage) }
     var yatingKey by remember { mutableStateOf(config.yatingApiKey) }
@@ -106,6 +123,31 @@ fun ElderlySettingsDialog(
     var autoListenOnUnfold by remember { mutableStateOf(config.autoListenOnUnfold) }
     var protectSettings by remember { mutableStateOf(config.protectSystemSettings) }
     var refreshTick by remember { mutableStateOf(0) }
+
+    val contactPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickContact(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val pickedName = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(ContactsContract.Contacts.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0)?.trim() else null
+                }
+            }.getOrNull()
+            if (!pickedName.isNullOrBlank()) {
+                draftMeaning = pickedName
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { sampleKeepRecording.set(false) }
+    }
 
     fun persistLocalConfig() {
         ElderConfigStore.update(context) {
@@ -118,6 +160,9 @@ fun ElderlySettingsDialog(
                 language = elderLanguage,
                 ttsFollowsLanguage = ttsFollowsLanguage,
                 ttsSpeechRate = speechRate,
+                ttsVoiceName = ttsVoiceName.trim(),
+                ttsPitch = ttsPitch,
+                pronunciationRules = pronunciationRules,
                 launchOnUnfold = launchOnUnfold,
                 hybridAsr = hybridAsr,
                 yatingApiKey = yatingKey.trim(),
@@ -129,6 +174,7 @@ fun ElderlySettingsDialog(
     }
 
     LaunchedEffect(Unit) {
+        ElderTts.warmUp(context)
         val savedKey = runCatching { AppGraph.settings.providerKey(AuthMode.COMPATIBLE).first() }.getOrDefault("")
         apiKey = savedKey
         apiKeyLoaded = true
@@ -137,7 +183,8 @@ fun ElderlySettingsDialog(
     // Auto-save local preferences whenever any toggle or text field changes (short debounce for typing).
     LaunchedEffect(
         modelName, contact1Name, contact1Phone, contact2Name, contact2Phone,
-        elderLanguage, ttsFollowsLanguage, speechRate, yatingKey, yatingFirst,
+        elderLanguage, ttsFollowsLanguage, speechRate, ttsVoiceName, ttsPitch,
+        pronunciationRules, yatingKey, yatingFirst,
         hybridAsr, launchOnUnfold, autoListenOnUnfold, protectSettings,
     ) {
         kotlinx.coroutines.delay(250)
@@ -160,11 +207,13 @@ fun ElderlySettingsDialog(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CONTACTS,
             Manifest.permission.ACCESS_FINE_LOCATION,
         ).all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
     }
 
     fun closeWithFlush() {
+        sampleKeepRecording.set(false)
         persistLocalConfig()
         if (apiKeyLoaded) {
             scope.launch {
@@ -216,7 +265,7 @@ fun ElderlySettingsDialog(
                 // Section 1: One-tap System Permissions & Keep-Alive Setup
                 SectionCard(title = "一、 關鍵系統權限（首次安裝請依序開啟）") {
                     StatusActionRow(
-                        label = "麥克風／電話／簡訊／定位權限",
+                        label = "麥克風／電話／簡訊／聯絡人／定位權限",
                         ok = corePermsGranted,
                         buttonText = if (corePermsGranted) "已全部授權" else "一鍵授權",
                         onClick = {
@@ -366,6 +415,161 @@ fun ElderlySettingsDialog(
                     )
                 }
 
+                // Custom Pronunciation & Contact Alias Table
+                SectionCard(title = "特殊發音／聯絡人對照表（台灣國語・台語口音校正）") {
+                    Text(
+                        text = "步驟：① 點「🎤 按一下說出詞彙」唸一遍名字或口音詞 → ② 助理聽到的字會自動印在上方欄位 → ③ 在下方填入正確意思或點「📒 挑聯絡人」→ 點「＋ 加入對照表」即自動儲存。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            if (sampleRecording) {
+                                sampleKeepRecording.set(false)
+                                return@Button
+                            }
+                            if (sampleTranscribing) return@Button
+                            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                Toast.makeText(context, "請先在上方開啟麥克風權限", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            ElderVoiceController.stopEverythingSilently(context)
+                            sampleRecording = true
+                            sampleKeepRecording.set(true)
+                            scope.launch {
+                                try {
+                                    ElderTts.playStartListeningCue(context)
+                                    val samples = SherpaOfflineAsr.recordUtterance(
+                                        context = context,
+                                        autoStopOnSilence = true,
+                                        noSpeechTimeoutMs = 6_500L,
+                                        postSpeechSilenceMs = 1_400L,
+                                        onRmsLevel = {},
+                                        shouldContinue = { sampleKeepRecording.get() },
+                                    )
+                                    sampleRecording = false
+                                    if (samples.size < SherpaOfflineAsr.SAMPLE_RATE / 5) return@launch
+                                    ElderTts.playStopListeningCue(context)
+                                    sampleTranscribing = true
+                                    val heard = SherpaOfflineAsr.transcribe(context, samples)
+                                    if (heard.isNotBlank()) {
+                                        draftHeard = heard
+                                    } else {
+                                        Toast.makeText(context, "沒有辨識出文字，請再試一次", Toast.LENGTH_SHORT).show()
+                                    }
+                                } finally {
+                                    sampleRecording = false
+                                    sampleTranscribing = false
+                                }
+                            }
+                        },
+                        colors = if (sampleRecording) {
+                            ButtonDefaults.buttonColors(containerColor = Color(0xFF00893E))
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = when {
+                                sampleRecording -> "🎙️ 正在聽…（講完自動停，或再點一下結束）"
+                                sampleTranscribing -> "⏳ 正在辨識剛才的發音…"
+                                else -> "🎤 按一下說出詞彙（聽完自動印出）"
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = draftHeard,
+                        onValueChange = { draftHeard = it },
+                        label = { Text("① 助理聽到的字（可試唸自動帶入或手填）") },
+                        placeholder = { Text("例如：阿明哥、賴阿罵") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = draftMeaning,
+                            onValueChange = { draftMeaning = it },
+                            label = { Text("② 實際正確中文／聯絡人全名") },
+                            placeholder = { Text("例如：王大明") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { contactPicker.launch(null) }.onFailure {
+                                    Toast.makeText(context, "無法開啟通訊錄挑選器", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Text("📒 挑聯絡人", fontSize = 13.sp)
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val h = draftHeard.trim()
+                            val m = draftMeaning.trim()
+                            if (h.isNotEmpty() && m.isNotEmpty()) {
+                                val filtered = pronunciationRules.filterNot { it.heard.equals(h, ignoreCase = true) }
+                                pronunciationRules = filtered + PronunciationRule(heard = h, meaning = m)
+                                draftHeard = ""
+                                draftMeaning = ""
+                                persistLocalConfig()
+                            }
+                        },
+                        enabled = draftHeard.isNotBlank() && draftMeaning.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("＋ 加入／更新對照表", fontWeight = FontWeight.Bold)
+                    }
+
+                    if (pronunciationRules.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text("已設定的發音對照（點選可帶回編輯，共 ${pronunciationRules.size} 筆）：", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        pronunciationRules.forEach { rule ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .clickable {
+                                        draftHeard = rule.heard
+                                        draftMeaning = rule.meaning
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "「${rule.heard}」 ➜ 「${rule.meaning}」",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        pronunciationRules = pronunciationRules.filterNot {
+                                            it.heard == rule.heard && it.meaning == rule.meaning
+                                        }
+                                        persistLocalConfig()
+                                    },
+                                ) {
+                                    Text("刪除", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Section 3: Galaxy Z Flip 5G Unfold Launch & Anti-Misclick Guard
                 SectionCard(title = "三、 Galaxy Z Flip 5G 摺疊機免動手啟動與防護") {
                     SwitchRow(
@@ -385,14 +589,14 @@ fun ElderlySettingsDialog(
                     )
                     SwitchRow(
                         title = "系統設定防誤觸保護",
-                        subtitle = "爸爸誤入「無障礙設定」或「應用程式資訊」時自動返回並語音提醒（從本選單點入設定時會自動暫停保護 3 分鐘）",
+                        subtitle = "爸爸誤入「無障礙設定」或「應用程式資訊」時自動返回（從本選單點入設定時會自動暫停保護 3 分鐘）",
                         checked = protectSettings,
                         onCheckedChange = { protectSettings = it },
                     )
                 }
 
-                // Section 4: OpenRouter API Key & Model + TTS Speed
-                SectionCard(title = "四、 OpenRouter 雲端大腦與語音播報設定") {
+                // Section 4: OpenRouter API Key & Model + TTS Voice, Pitch & Speed
+                SectionCard(title = "四、 OpenRouter 雲端大腦與助理聲線設定") {
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
@@ -439,7 +643,102 @@ fun ElderlySettingsDialog(
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text("台灣繁體中文語音播報語速（目前：${String.format("%.2f", speechRate)}x）", fontWeight = FontWeight.SemiBold)
+                    val isJaPreview = elderLanguage == ElderLanguage.JA && ttsFollowsLanguage
+                    val previewPhrase = if (isJaPreview) {
+                        "こんにちは。現在の声と読み上げ速度のテストです。"
+                    } else {
+                        "您好，現在是測試語音助理的聲線、音調與速度。"
+                    }
+                    val engineLabel = when {
+                        activeTtsEngine.contains("google", ignoreCase = true) -> "Google 語音服務"
+                        activeTtsEngine.contains("samsung", ignoreCase = true) || activeTtsEngine.contains("SMT", ignoreCase = true) -> "Samsung 文字轉語音"
+                        activeTtsEngine.isNotBlank() -> activeTtsEngine
+                        else -> "系統預設引擎"
+                    }
+                    Text("助理聲線選擇（目前引擎：$engineLabel，點選即試聽）", fontWeight = FontWeight.SemiBold)
+                    val matchingVoices = availableVoices.filter { it.isJapanese == isJaPreview }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val defaultSelected = ttsVoiceName.isBlank() || matchingVoices.none { it.name == ttsVoiceName }
+                        Button(
+                            onClick = {
+                                ttsVoiceName = ""
+                                ElderConfigStore.update(context) { it.copy(ttsVoiceName = "") }
+                                ElderTts.speak(context, previewPhrase)
+                            },
+                            colors = if (defaultSelected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Text("系統預設聲線", fontSize = 12.sp)
+                        }
+                        matchingVoices.forEach { voice ->
+                            val selected = ttsVoiceName == voice.name
+                            Button(
+                                onClick = {
+                                    ttsVoiceName = voice.name
+                                    ElderConfigStore.update(context) { it.copy(ttsVoiceName = voice.name) }
+                                    ElderTts.speak(context, previewPhrase)
+                                },
+                                colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                            ) {
+                                Text(voice.label, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                ElderConfigStore.grantTemporarySystemSettingsBypass()
+                                runCatching {
+                                    context.startActivity(
+                                        Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "無法直接開啟系統語音設定", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("系統 TTS 引擎／下載更多語音包", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { ElderTts.reloadEngine(context) },
+                        ) {
+                            Text("🔄 重新載入", fontSize = 12.sp)
+                        }
+                    }
+
+                    Text("音調高低（目前：${String.format("%.2f", ttsPitch)}x）", fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            0.85f to "沉穩 0.85x",
+                            0.95f to "溫和 0.95x",
+                            1.00f to "標準 1.0x",
+                            1.10f to "清亮 1.10x",
+                            1.20f to "高音 1.20x",
+                        ).forEach { (pitchVal, label) ->
+                            val selected = kotlin.math.abs(ttsPitch - pitchVal) < 0.03f
+                            Button(
+                                onClick = {
+                                    ttsPitch = pitchVal
+                                    ElderConfigStore.update(context) { it.copy(ttsPitch = pitchVal) }
+                                    ElderTts.speak(context, previewPhrase)
+                                },
+                                colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                            ) {
+                                Text(label, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    Text("語音播報語速（目前：${String.format("%.2f", speechRate)}x）", fontWeight = FontWeight.SemiBold)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -450,7 +749,7 @@ fun ElderlySettingsDialog(
                                 onClick = {
                                     speechRate = rate
                                     ElderConfigStore.update(context) { it.copy(ttsSpeechRate = rate) }
-                                    ElderTts.speak(context, "爸爸您好，現在是測試語音播報的速度。")
+                                    ElderTts.speak(context, previewPhrase)
                                 },
                                 colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
                                 modifier = Modifier.weight(1f),

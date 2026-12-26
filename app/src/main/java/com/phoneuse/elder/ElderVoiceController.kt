@@ -244,16 +244,18 @@ object ElderVoiceController {
 
                 _phase.value = Phase.TRANSCRIBING
                 _statusText.value = "正在辨識語音…"
-                val text = SherpaOfflineAsr.transcribe(app, samples)
+                val rawText = SherpaOfflineAsr.transcribe(app, samples)
 
-                if (text.isBlank()) {
+                if (rawText.isBlank()) {
                     _phase.value = Phase.IDLE
                     _statusText.value = "沒有辨識出文字，請靠近麥克風再說一次"
                     ElderTts.speak(app, if (isJaTts) "聞き取れませんでした。もう一度お願いします。" else "沒有聽清楚，請再說一次")
                     return@launch
                 }
 
-                _lastHeardText.value = text
+                val cfg = ElderConfigStore.current(app)
+                val text = ElderConfigStore.applyPronunciationRules(rawText, cfg.pronunciationRules)
+                _lastHeardText.value = if (text != rawText) "$rawText → $text" else text
                 handleTranscribedCommand(app, text, fromOutsideApp)
             } catch (e: CancellationException) {
                 throw e
@@ -298,10 +300,7 @@ object ElderVoiceController {
         _phase.value = Phase.EXECUTING
         _statusText.value = "您說：「$transcript」\n正在幫您操作手機…"
 
-        // Short non-blocking acknowledgement: start acting immediately without waiting for TTS to finish.
-        val isJaTts = ElderConfigStore.current(app).effectiveTtsJapanese
-        ElderTts.speak(app, if (isJaTts) "はい" else "好")
-
+        // Act immediately in silence; speak only when asking a question/confirmation or after completing the task.
         // If a previous task was just interrupted by barge-in, wait briefly for its runner slot to finish cleaning up.
         if (AppGraph.runner.running.value) {
             kotlinx.coroutines.withTimeoutOrNull(2_000L) {

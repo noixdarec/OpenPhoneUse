@@ -461,6 +461,7 @@ class AgentRunner(
                 settings.webSearch.first(),
                 elderlyMode = isElderly,
                 elderlyJapanese = elderCfg.effectiveTtsJapanese,
+                pronunciationGlossary = com.phoneuse.elder.ElderConfigStore.formatPronunciationGlossary(elderCfg.pronunciationRules),
             )
             val memoryNote = AgentPrompt.memoryNote(chosen, policy.inject)
             val title = chats.conversations().first().firstOrNull { it.id == id }?.title

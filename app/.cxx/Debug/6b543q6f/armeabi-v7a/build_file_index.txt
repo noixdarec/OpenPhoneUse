@@ -1,6 +1,0 @@
-/home/antigravity/OpenPhoneUse/app/src/main/cpp/CMakeLists.txt
-/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/CMakeLists.txt
-/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/CMakeLists.txt
-/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/src/CMakeLists.txt
-/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/src/ggml-cpu/CMakeLists.txt
-/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/src/CMakeLists.txt

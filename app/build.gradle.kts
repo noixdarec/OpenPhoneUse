@@ -10,20 +10,28 @@ plugins {
 android {
     namespace = "com.phoneuse"
     compileSdk = 37
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.phoneuse"
         minSdk = 30
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.3.0-elder"
+        versionCode = 13
+        versionName = "0.4.0-elder"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     androidResources {
-        noCompress += listOf("onnx", "txt")
+        noCompress += listOf("onnx", "txt", "bin")
     }
 
     // The release key stays outside the repository: in ~/.openphoneuse/keystore.properties on the maintainer's

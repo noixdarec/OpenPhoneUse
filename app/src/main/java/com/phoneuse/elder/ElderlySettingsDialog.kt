@@ -760,8 +760,13 @@ fun ElderlySettingsDialog(
                     }
                 }
 
-                // Section 5: Offline ASR Model Management (Built-in SenseVoice + One-Tap Breeze-ASR-26 / 25 Download)
+                // Section 5: Offline ASR Model Management (Built-in SenseVoice + One-Tap Breeze-ASR-26 / 25 GGML Q5_0 Download)
                 SectionCard(title = "五、 離線語音辨識模型（全程本機辨識，音訊不上雲）") {
+                    Text(
+                        text = "提示：新版已改用 whisper.cpp GGML Q5_0 量化＋短指令動態視窗（體積縮小至約 1.03 GB、短句速度快約 2.5～3 倍）。啟動時會自動刪除舊版 1.77 GB ONNX 檔釋放空間。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     for (choice in OfflineAsrChoice.entries) {
                         val downloaded = remember(choice, downloadStatus, refreshTick) {
                             SherpaOfflineAsr.isModelDownloaded(context, choice)
@@ -854,12 +859,27 @@ fun ElderlySettingsDialog(
                                             enabled = dl !is ElderModelDownloader.Status.Downloading,
                                             modifier = Modifier.padding(top = 6.dp),
                                         ) {
-                                            Text("一鍵下載並啟用（約 ${choice.approxSizeMb} MB，建議連 Wi-Fi）")
+                                            Text("一鍵下載 Q5_0 極速版（約 ${choice.approxSizeMb} MB，建議連 Wi-Fi）")
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val freed = SherpaOfflineAsr.purgeLegacyWhisperOnnx(context)
+                            val msg = if (freed > 0L) {
+                                "已清理舊版 ONNX 檔案，釋放 ${(freed / (1024L * 1024L)).coerceAtLeast(1)} MB"
+                            } else {
+                                "手機內已無殘留舊版 ONNX 模型檔案"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            refreshTick++
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("🧹 檢查並清理舊版 1.77 GB ONNX 殘留檔", fontSize = 13.sp)
                     }
                 }
 

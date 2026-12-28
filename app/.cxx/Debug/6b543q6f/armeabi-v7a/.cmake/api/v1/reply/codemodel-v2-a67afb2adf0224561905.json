@@ -1,0 +1,220 @@
+{
+	"configurations" : 
+	[
+		{
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-Debug-f5ebdc15457944623624.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.10.0"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0
+					]
+				},
+				{
+					"build" : "whisper_build",
+					"childIndexes" : 
+					[
+						2,
+						5
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-whisper_build-Debug-0ecd28b2b4a9f2d73c41.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.5"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp"
+				},
+				{
+					"build" : "whisper_build/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-whisper_build.ggml-Debug-6525ed7b284b05318210.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml"
+				},
+				{
+					"build" : "whisper_build/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-whisper_build.ggml.src-Debug-7d6a399f8fb13a518549.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/src",
+					"targetIndexes" : 
+					[
+						1,
+						2,
+						3
+					]
+				},
+				{
+					"build" : "whisper_build/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-whisper_build.ggml.src.ggml-cpu-Debug-3558c0efff0d69bcbbb0.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/src/ggml-cpu"
+				},
+				{
+					"build" : "whisper_build/src",
+					"jsonFile" : "directory-whisper_build.src-Debug-bfb0253c954f0498433d.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.5"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/src",
+					"targetIndexes" : 
+					[
+						4,
+						5
+					]
+				}
+			],
+			"name" : "Debug",
+			"projects" : 
+			[
+				{
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0
+					],
+					"name" : "elder_whisper",
+					"targetIndexes" : 
+					[
+						0
+					]
+				},
+				{
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5
+					],
+					"name" : "whisper.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						4,
+						5
+					]
+				},
+				{
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						1,
+						2,
+						3
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "elder_whisper::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-elder_whisper-Debug-1632a9f1dad4af3b0c86.json",
+					"name" : "elder_whisper",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@5269f1b97cda40933ce6",
+					"jsonFile" : "target-ggml-Debug-c63fe97edd169c2b626f.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@5269f1b97cda40933ce6",
+					"jsonFile" : "target-ggml-base-Debug-e955a4acc757df92adf8.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@5269f1b97cda40933ce6",
+					"jsonFile" : "target-ggml-cpu-Debug-f110887d620a48adf9b9.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "parakeet::@3f51764ce60803f140ba",
+					"jsonFile" : "target-parakeet-Debug-dab9d4fc5fe52072baa0.json",
+					"name" : "parakeet",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "whisper::@3f51764ce60803f140ba",
+					"jsonFile" : "target-whisper-Debug-0bbebe6901ef03bfdef3.json",
+					"name" : "whisper",
+					"projectIndex" : 1
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/armeabi-v7a",
+		"source" : "/home/antigravity/OpenPhoneUse/app/src/main/cpp"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 3
+	}
+}

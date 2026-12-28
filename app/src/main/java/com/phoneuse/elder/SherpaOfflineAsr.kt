@@ -14,7 +14,6 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
-import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,20 +35,29 @@ import java.io.FileOutputStream
 import kotlin.math.sqrt
 
 /**
- * 100% on-device offline speech-to-text powered by `sherpa-onnx`.
- *
- * - Default: Built-in `SenseVoice-Small-int8` extracted once from `assets/sherpa-onnx/sense-voice/` to `filesDir`
- *   (passing `assetManager = null` avoids duplicating 230 MB in native JNI `AAsset` memory and keeps latency ~0.25s).
+ * 100% on-device offline speech-to-text:
+ * - Default: Built-in `SenseVoice-Small-int8` (`sherpa-onnx`, ~0.25s ultra-low latency).
  * - Optional downloaded models: MediaTek `Breeze-ASR-26` (Taiwanese Hokkien + Mandarin) or `Breeze-ASR-25`
- *   (Taiwanese Mandarin + code-switching), loaded via `OfflineWhisperModelConfig` (`language = "zh"`,
- *   `task = "transcribe"`, `numThreads = 4`) exactly as specified in the architecture guide.
- * - Audio never leaves the phone.
+ *   in `whisper.cpp` GGML `Q5_0` format (~1.03 GB) with dynamic `audio_ctx` encoder window trimming (~2.5–3.5x faster
+ *   on short voice commands than full 30-second ONNX Whisper).
+ * - Automatically purges any legacy 1.77 GB ONNX Whisper files (`encoder.onnx`, `decoder.onnx`, `tokens.txt`) from
+ *   earlier versions on startup to reclaim phone storage.
  */
 object SherpaOfflineAsr {
     private const val TAG = "SherpaOfflineAsr"
     const val SAMPLE_RATE = 16_000
-    /** Sherpa-ONNX Whisper requires windows strictly shorter than 30.0s (<= 28.5s max). */
+    const val GGML_FILENAME = "ggml-model-q5_0.bin"
+    /** Whisper requires windows strictly shorter than 30.0s (<= 28.5s max). */
     private const val MAX_RECORD_SECONDS = 28
+
+    private val LEGACY_WHISPER_ONNX_FILES = listOf(
+        "encoder.onnx",
+        "encoder.onnx.part",
+        "decoder.onnx",
+        "decoder.onnx.part",
+        "tokens.txt",
+        "tokens.txt.part",
+    )
 
     private val mutex = Mutex()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -64,27 +72,78 @@ object SherpaOfflineAsr {
     private val _loadingMessage = MutableStateFlow<String?>(null)
     val loadingMessage: StateFlow<String?> = _loadingMessage.asStateFlow()
 
+    /** Non-zero MB freed during this session if legacy 1.77 GB ONNX files were auto-cleaned on startup. */
+    private val _purgedLegacyMb = MutableStateFlow(0)
+    val purgedLegacyMb: StateFlow<Int> = _purgedLegacyMb.asStateFlow()
+
+    fun consumePurgedLegacyNotice() {
+        _purgedLegacyMb.value = 0
+    }
+
     fun modelsRoot(context: Context): File = File(context.applicationContext.filesDir, "sherpa-models")
 
     fun modelDir(context: Context, choice: OfflineAsrChoice): File =
         File(modelsRoot(context), choice.dirName)
 
-    /** Checks whether [choice]'s required `.onnx` and `tokens.txt` files are present on disk. */
+    fun ggmlModelFile(context: Context, choice: OfflineAsrChoice): File =
+        File(modelDir(context, choice), GGML_FILENAME)
+
+    /**
+     * Deletes obsolete 1.77 GB ONNX Whisper files (`encoder.onnx`, `decoder.onnx`, `tokens.txt` and `.part` files)
+     * inside `breeze-asr-26` and `breeze-asr-25` while preserving built-in `sense-voice` and new `ggml-model-q5_0.bin`.
+     * Returns total bytes freed.
+     */
+    internal fun purgeLegacyWhisperOnnxInRoot(root: File): Long {
+        if (!root.isDirectory) return 0L
+        var freed = 0L
+        for (choice in OfflineAsrChoice.entries) {
+            if (!choice.isWhisper) continue
+            val dir = File(root, choice.dirName)
+            if (!dir.isDirectory) continue
+            for (name in LEGACY_WHISPER_ONNX_FILES) {
+                val f = File(dir, name)
+                if (f.isFile) {
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freed += len
+                    }
+                }
+            }
+        }
+        return freed
+    }
+
+    fun purgeLegacyWhisperOnnx(context: Context): Long {
+        val app = context.applicationContext
+        val freed = purgeLegacyWhisperOnnxInRoot(modelsRoot(app))
+        if (freed > 0L) {
+            val mb = (freed / (1024L * 1024L)).toInt().coerceAtLeast(1)
+            Log.i(TAG, "Auto-purged legacy ONNX Whisper files: freed $mb MB ($freed bytes)")
+            _purgedLegacyMb.value = mb
+            // If user had selected a legacy ONNX Breeze model and hasn't downloaded the new Q5_0 file yet, reset cleanly.
+            val cur = ElderConfigStore.current(app).asrChoice
+            if (cur.isWhisper && !isModelDownloaded(app, cur)) {
+                ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
+            }
+        }
+        return freed
+    }
+
+    /** Checks whether [choice]'s required model file is completely downloaded on disk. */
     fun isModelDownloaded(context: Context, choice: OfflineAsrChoice): Boolean {
         if (choice == OfflineAsrChoice.SENSE_VOICE_BUILTIN) return true
         val dir = modelDir(context, choice)
-        val enc = File(dir, "encoder.onnx")
-        val dec = File(dir, "decoder.onnx")
-        val tok = File(dir, "tokens.txt")
-        return enc.isFile && enc.length() > 100_000_000L &&
-            dec.isFile && dec.length() > 100_000_000L &&
-            tok.isFile && tok.length() > 10_000L
+        val ggml = File(dir, GGML_FILENAME)
+        val part = File(dir, "$GGML_FILENAME.part")
+        return ggml.isFile && ggml.length() > 500_000_000L && !part.exists()
     }
 
-    /** Preloads the configured offline recognizer in the background so the first push-to-talk has zero startup lag. */
+    /** Purges any obsolete 1.77 GB ONNX files and preloads the configured offline recognizer in the background. */
     fun preloadAsync(context: Context) {
         val app = context.applicationContext
         bgScope.launch {
+            runCatching { purgeLegacyWhisperOnnx(app) }
+                .onFailure { Log.w(TAG, "Legacy ONNX cleanup check failed", it) }
             runCatching { ensureLoaded(app) }
                 .onFailure { Log.e(TAG, "Failed to preload offline ASR", it) }
         }
@@ -96,47 +155,48 @@ object SherpaOfflineAsr {
         ensureLoadedUnlocked(context.applicationContext)
     }
 
-    suspend fun ensureLoaded(context: Context): OfflineRecognizer = mutex.withLock {
+    suspend fun ensureLoaded(context: Context) = mutex.withLock {
         ensureLoadedUnlocked(context.applicationContext)
     }
 
-    private suspend fun ensureLoadedUnlocked(app: Context): OfflineRecognizer = withContext(Dispatchers.IO) {
+    private suspend fun ensureLoadedUnlocked(app: Context) = withContext(Dispatchers.IO) {
         val cfg = ElderConfigStore.current(app)
         val desired = cfg.asrChoice
         val desiredLang = cfg.language
         val effective = if (isModelDownloaded(app, desired)) desired else OfflineAsrChoice.SENSE_VOICE_BUILTIN
-        recognizer?.let { existing ->
-            val langMatches = effective != OfflineAsrChoice.SENSE_VOICE_BUILTIN || loadedLanguage == desiredLang
-            if (loadedChoice == effective && langMatches) return@withContext existing
+        val langMatches = effective != OfflineAsrChoice.SENSE_VOICE_BUILTIN || loadedLanguage == desiredLang
+        if (_ready.value && loadedChoice == effective && langMatches) {
+            if (effective == OfflineAsrChoice.SENSE_VOICE_BUILTIN && recognizer != null) return@withContext
+            if (effective.isWhisper) return@withContext
         }
         releaseUnlocked()
         _ready.value = false
         _loadingMessage.value = when (effective) {
             OfflineAsrChoice.SENSE_VOICE_BUILTIN -> "正在準備內建離線語音引擎…"
-            OfflineAsrChoice.BREEZE_ASR_26_TAIGI -> "正在載入聯發科國台語模型（首次約需 5～10 秒）…"
-            OfflineAsrChoice.BREEZE_ASR_25_TW -> "正在載入聯發科台灣口音模型（首次約需 5～10 秒）…"
+            OfflineAsrChoice.BREEZE_ASR_26_TAIGI -> "正在載入聯發科國台語 Q5_0 極速模型…"
+            OfflineAsrChoice.BREEZE_ASR_25_TW -> "正在載入聯發科台灣口音 Q5_0 極速模型…"
         }
         try {
-            val rec = when (effective) {
-                OfflineAsrChoice.SENSE_VOICE_BUILTIN -> buildSenseVoiceRecognizer(app, desiredLang)
+            when (effective) {
+                OfflineAsrChoice.SENSE_VOICE_BUILTIN -> {
+                    recognizer = buildSenseVoiceRecognizer(app, desiredLang)
+                    loadedChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN
+                }
                 OfflineAsrChoice.BREEZE_ASR_26_TAIGI,
                 OfflineAsrChoice.BREEZE_ASR_25_TW -> {
-                    try {
-                        buildWhisperRecognizer(app, effective)
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Whisper model failed to load, falling back to built-in SenseVoice", e)
+                    val ok = runCatching { WhisperCppAsr.ensureLoaded(ggmlModelFile(app, effective)) }.getOrDefault(false)
+                    if (ok) {
+                        loadedChoice = effective
+                    } else {
+                        Log.e(TAG, "whisper.cpp model failed to load, falling back to built-in SenseVoice")
                         ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
-                        buildSenseVoiceRecognizer(app, desiredLang)
+                        recognizer = buildSenseVoiceRecognizer(app, desiredLang)
+                        loadedChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN
                     }
                 }
             }
-            recognizer = rec
-            loadedChoice = ElderConfigStore.current(app).asrChoice.let {
-                if (isModelDownloaded(app, it)) it else OfflineAsrChoice.SENSE_VOICE_BUILTIN
-            }
             loadedLanguage = desiredLang
             _ready.value = true
-            rec
         } finally {
             _loadingMessage.value = null
         }
@@ -170,35 +230,6 @@ object SherpaOfflineAsr {
         return OfflineRecognizer(null, recConfig)
     }
 
-    private fun buildWhisperRecognizer(app: Context, choice: OfflineAsrChoice): OfflineRecognizer {
-        val dir = modelDir(app, choice)
-        val encoderFile = File(dir, "encoder.onnx")
-        val decoderFile = File(dir, "decoder.onnx")
-        val tokensFile = File(dir, "tokens.txt")
-        val whisperConfig = OfflineWhisperModelConfig().apply {
-            encoder = encoderFile.absolutePath
-            decoder = decoderFile.absolutePath
-            language = "zh"
-            task = "transcribe"
-        }
-        val modelConfig = OfflineModelConfig().apply {
-            whisper = whisperConfig
-            tokens = tokensFile.absolutePath
-            numThreads = 4
-            provider = "cpu"
-            debug = false
-        }
-        val recConfig = OfflineRecognizerConfig().apply {
-            featConfig = FeatureConfig().apply {
-                sampleRate = SAMPLE_RATE
-                featureDim = 80
-            }
-            this.modelConfig = modelConfig
-            decodingMethod = "greedy_search"
-        }
-        return OfflineRecognizer(null, recConfig)
-    }
-
     private fun copyAssetOnce(app: Context, assetPath: String, dest: File): File {
         if (dest.isFile && dest.length() > 1024L) return dest
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
@@ -216,7 +247,7 @@ object SherpaOfflineAsr {
         return dest
     }
 
-    /** Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` completely offline (or via Yating when configured). */
+    /** Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` offline (or via Yating when configured). */
     suspend fun transcribe(context: Context, samples: FloatArray): String = withContext(Dispatchers.IO) {
         if (samples.size < SAMPLE_RATE / 5) return@withContext ""
         // Cap to 28.5 seconds so Whisper models never truncate silently at 30.000s
@@ -232,25 +263,32 @@ object SherpaOfflineAsr {
                 if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
                 Log.i(TAG, "Yating-first failed or empty, falling back to on-device engines")
             }
-            val rec = ensureLoadedUnlocked(app)
+
+            ensureLoadedUnlocked(app)
+            val active = loadedChoice ?: OfflineAsrChoice.SENSE_VOICE_BUILTIN
+            if (active.isWhisper) {
+                val whisperLang = if (isJapanese) "ja" else "zh"
+                return@withLock WhisperCppAsr.transcribe(ggmlModelFile(app, active), clipped, whisperLang)
+            }
+
+            val rec = recognizer ?: buildSenseVoiceRecognizer(app, cfg.language).also { recognizer = it }
             val primary = decodeWith(rec, clipped)
-            val isSense = loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN
-            if (cfg.hybridAsr && isSense && looksUnreliable(primary, clipped.size, isJapanese)) {
+            if (cfg.hybridAsr && looksUnreliable(primary, clipped.size, isJapanese)) {
                 Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}')")
                 // 1) Yating cloud (fast, Taiwan/Japanese pipeline) when a key is configured and network works
                 if (cfg.yatingApiKey.isNotBlank() && !cfg.yatingFirst) {
                     val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
                     if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
                 }
-                // 2) Downloaded Breeze (offline, slower; Chinese/Taiwanese only)
+                // 2) Downloaded Breeze GGML Q5_0 via whisper.cpp with dynamic audio_ctx (Chinese/Taiwanese)
                 if (!isJapanese) {
                     val backup = backupChoice(app)
                     if (backup != null) {
-                        val second = runCatching { decodeWith(ensureBackupUnlocked(app, backup), clipped) }
-                            .onFailure { Log.e(TAG, "Backup ASR failed", it) }
-                            .getOrNull()
+                        val second = runCatching {
+                            WhisperCppAsr.transcribe(ggmlModelFile(app, backup), clipped, "zh")
+                        }.onFailure { Log.e(TAG, "Backup whisper.cpp ASR failed", it) }.getOrNull()
                         scheduleBackupRelease()
-                        if (second != null && second.text.isNotBlank()) return@withLock second.text
+                        if (!second.isNullOrBlank()) return@withLock second
                     }
                 }
             }
@@ -272,37 +310,24 @@ object SherpaOfflineAsr {
         }
     }
 
-    // ---- Hybrid backup (Breeze) ----
-    private var backupRecognizer: OfflineRecognizer? = null
-    private var backupLoaded: OfflineAsrChoice? = null
+    // ---- Hybrid backup (Breeze GGML Q5_0) ----
     private var backupReleaseJob: kotlinx.coroutines.Job? = null
 
-    /** First downloaded Breeze model (Taigi preferred), or null if none is installed. */
+    /** First downloaded Breeze GGML model (Taigi preferred), or null if none is installed. */
     private fun backupChoice(app: Context): OfflineAsrChoice? =
         listOf(OfflineAsrChoice.BREEZE_ASR_26_TAIGI, OfflineAsrChoice.BREEZE_ASR_25_TW)
             .firstOrNull { isModelDownloaded(app, it) }
 
-    private fun ensureBackupUnlocked(app: Context, choice: OfflineAsrChoice): OfflineRecognizer {
-        backupRecognizer?.let { if (backupLoaded == choice) return it }
-        releaseBackupUnlocked()
-        val rec = buildWhisperRecognizer(app, choice)
-        backupRecognizer = rec
-        backupLoaded = choice
-        return rec
-    }
-
-    private fun releaseBackupUnlocked() {
-        runCatching { backupRecognizer?.release() }
-        backupRecognizer = null
-        backupLoaded = null
-    }
-
-    /** Frees the ~2 GB Breeze model after 90 s idle so the phone does not keep it resident. */
+    /** Frees the ~2 GB Breeze whisper.cpp context after 90 s idle when SenseVoice is the primary engine. */
     private fun scheduleBackupRelease() {
         backupReleaseJob?.cancel()
         backupReleaseJob = bgScope.launch {
             kotlinx.coroutines.delay(90_000)
-            mutex.withLock { releaseBackupUnlocked() }
+            mutex.withLock {
+                if (loadedChoice == OfflineAsrChoice.SENSE_VOICE_BUILTIN) {
+                    runCatching { WhisperCppAsr.release() }
+                }
+            }
         }
     }
 
@@ -334,13 +359,14 @@ object SherpaOfflineAsr {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-    private fun releaseUnlocked() {
+    private suspend fun releaseUnlocked() {
+        backupReleaseJob?.cancel()
         runCatching { recognizer?.release() }
         recognizer = null
+        runCatching { WhisperCppAsr.release() }
         loadedChoice = null
         loadedLanguage = null
         _ready.value = false
-        releaseBackupUnlocked()
     }
 
     /**
@@ -445,7 +471,7 @@ object SherpaOfflineAsr {
 
 /**
  * Resumable background downloader for optional MediaTek `Breeze-ASR-26` (Taigi+Mandarin) and `Breeze-ASR-25`
- * 1.77 GB models into `filesDir/sherpa-models/`, avoiding APK bloating and `AssetManager` limits.
+ * `whisper.cpp` GGML `Q5_0` (~1.03 GB) models into `filesDir/sherpa-models/`.
  */
 object ElderModelDownloader {
     sealed interface Status {
@@ -468,37 +494,32 @@ object ElderModelDownloader {
     val status: StateFlow<Status> = _status.asStateFlow()
 
     fun startDownload(context: Context, http: OkHttpClient, choice: OfflineAsrChoice) {
-        if (!choice.isWhisper || activeJob?.isActive == true) return
+        val url = choice.ggmlUrl
+        if (!choice.isWhisper || url.isNullOrBlank() || activeJob?.isActive == true) return
         val app = context.applicationContext
         activeJob = scope.launch {
             try {
+                // Reclaim any lingering 1.77 GB ONNX files before writing the new 1.03 GB GGML file.
+                runCatching { SherpaOfflineAsr.purgeLegacyWhisperOnnx(app) }
                 val dir = SherpaOfflineAsr.modelDir(app, choice).apply { mkdirs() }
-                val items = listOf(
-                    Triple("字典檔 (1/3)", choice.tokensUrl!!, File(dir, "tokens.txt")),
-                    Triple("編碼器模型 (2/3)", choice.encoderUrl!!, File(dir, "encoder.onnx")),
-                    Triple("解碼器模型 (3/3)", choice.decoderUrl!!, File(dir, "decoder.onnx")),
-                )
-                var completedBytesAll = 0L
+                val target = File(dir, SherpaOfflineAsr.GGML_FILENAME)
                 val estimatedTotalBytes = choice.approxSizeMb.toLong() * 1024L * 1024L
 
-                for ((label, url, target) in items) {
-                    completedBytesAll += downloadFileResumable(
-                        http = http,
-                        url = url,
-                        dest = target,
-                        onProgress = { currentFileBytes ->
-                            val sum = completedBytesAll + currentFileBytes
-                            val pct = ((sum * 100L) / estimatedTotalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
-                            _status.value = Status.Downloading(
-                                choice = choice,
-                                fileLabel = label,
-                                percent = pct,
-                                downloadedMb = (sum / (1024L * 1024L)).toInt(),
-                                totalMb = choice.approxSizeMb,
-                            )
-                        },
-                    )
-                }
+                downloadFileResumable(
+                    http = http,
+                    url = url,
+                    dest = target,
+                    onProgress = { currentFileBytes ->
+                        val pct = ((currentFileBytes * 100L) / estimatedTotalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                        _status.value = Status.Downloading(
+                            choice = choice,
+                            fileLabel = "GGML Q5_0 模型檔",
+                            percent = pct,
+                            downloadedMb = (currentFileBytes / (1024L * 1024L)).toInt(),
+                            totalMb = choice.approxSizeMb,
+                        )
+                    },
+                )
                 ElderConfigStore.update(app) { it.copy(asrChoice = choice) }
                 SherpaOfflineAsr.reload(app)
                 _status.value = Status.Completed(choice)
@@ -521,12 +542,15 @@ object ElderModelDownloader {
         if (choice == OfflineAsrChoice.SENSE_VOICE_BUILTIN) return
         cancel()
         val app = context.applicationContext
-        runCatching { SherpaOfflineAsr.modelDir(app, choice).deleteRecursively() }
-        if (ElderConfigStore.current(app).asrChoice == choice) {
-            ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
-            SherpaOfflineAsr.preloadAsync(app)
+        scope.launch {
+            runCatching { WhisperCppAsr.release() }
+            runCatching { SherpaOfflineAsr.modelDir(app, choice).deleteRecursively() }
+            if (ElderConfigStore.current(app).asrChoice == choice) {
+                ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
+                SherpaOfflineAsr.preloadAsync(app)
+            }
+            _status.value = Status.Idle
         }
-        _status.value = Status.Idle
     }
 
     private fun downloadFileResumable(

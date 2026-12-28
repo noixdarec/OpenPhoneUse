@@ -1,0 +1,149 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 213,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 220,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 240,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 248,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 269,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 277,
+				"parent" : 0
+			}
+		]
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"whisper_build/src/libwhisper.a"
+			],
+			"targetId" : "whisper::@3f51764ce60803f140ba",
+			"targetIndex" : 5,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/include/whisper.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"whisper_build/src/libparakeet.a"
+			],
+			"targetId" : "parakeet::@3f51764ce60803f140ba",
+			"targetIndex" : 4,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "include",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/include/parakeet.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/whisper",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/whisper-config.cmake",
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/whisper-config-version.cmake"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 4,
+			"component" : "Unspecified",
+			"destination" : "lib/pkgconfig",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/whisper.pc"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 5,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/parakeet",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/parakeet-config.cmake",
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/parakeet-config-version.cmake"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 6,
+			"component" : "Unspecified",
+			"destination" : "lib/pkgconfig",
+			"paths" : 
+			[
+				"/home/antigravity/OpenPhoneUse/app/.cxx/Debug/6b543q6f/arm64-v8a/whisper_build/parakeet.pc"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "whisper_build",
+		"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp"
+	}
+}

@@ -90,11 +90,23 @@ fun ElderlyHomeScreen(
     val lastHeard by ElderVoiceController.lastHeardText.collectAsState()
     val pendingConfirm by ElderVoiceController.pendingConfirm.collectAsState()
     val loadingModelMsg by SherpaOfflineAsr.loadingMessage.collectAsState()
+    val purgedLegacyMb by SherpaOfflineAsr.purgedLegacyMb.collectAsState()
     val accessibilityOn by PhoneUseAccessibilityService.connected.collectAsState()
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var batchPermAsked by rememberSaveable { mutableStateOf(false) }
     var permCheckTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(purgedLegacyMb) {
+        if (purgedLegacyMb > 0) {
+            android.widget.Toast.makeText(
+                context,
+                "已自動清理舊版 ONNX 台語模型，釋放 $purgedLegacyMb MB 空間",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            SherpaOfflineAsr.consumePurgedLegacyNotice()
+        }
+    }
 
     val requiredPermissions = remember {
         buildList {

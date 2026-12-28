@@ -1,0 +1,14 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : [],
+		"files" : [],
+		"nodes" : []
+	},
+	"installers" : [],
+	"paths" : 
+	{
+		"build" : "whisper_build/ggml/src/ggml-cpu",
+		"source" : "/home/antigravity/OpenPhoneUse/third_party/whisper.cpp/ggml/src/ggml-cpu"
+	}
+}

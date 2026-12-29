@@ -89,6 +89,7 @@ fun ElderlyHomeScreen(
     val statusText by ElderVoiceController.statusText.collectAsState()
     val lastHeard by ElderVoiceController.lastHeardText.collectAsState()
     val pendingConfirm by ElderVoiceController.pendingConfirm.collectAsState()
+    val pendingQuestion by ElderVoiceController.pendingQuestion.collectAsState()
     val loadingModelMsg by SherpaOfflineAsr.loadingMessage.collectAsState()
     val purgedLegacyMb by SherpaOfflineAsr.purgedLegacyMb.collectAsState()
     val accessibilityOn by PhoneUseAccessibilityService.connected.collectAsState()
@@ -447,6 +448,139 @@ fun ElderlyHomeScreen(
                             text = "✖ 不要，取消",
                             color = TextPureWhite,
                             fontSize = 36.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Full-Screen Voice + Giant Numeric Keypad Overlay for Multi-Option Questions
+        val questionUi = pendingQuestion
+        if (questionUi != null && questionUi.options.isNotEmpty()) {
+            Surface(
+                color = Color(0xF5080B12),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "🔢 請說「一、二、三…」或直接點大數字",
+                        color = TextWarmYellow,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = questionUi.question,
+                        color = TextPureWhite,
+                        fontSize = 24.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val shownOptions = questionUi.options.take(6)
+                    if (shownOptions.size <= 4) {
+                        shownOptions.forEachIndexed { idx, opt ->
+                            Button(
+                                onClick = { questionUi.onSelect(opt) },
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = TalkIdleBlue),
+                                border = BorderStroke(3.dp, TalkIdleBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        color = TextWarmYellow,
+                                        fontSize = 44.sp,
+                                        fontWeight = FontWeight.Black,
+                                    )
+                                    Text(
+                                        text = opt,
+                                        color = TextPureWhite,
+                                        fontSize = 26.sp,
+                                        lineHeight = 32.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // 5..6 options: 2-column giant keypad grid
+                        shownOptions.chunked(2).forEachIndexed { rowIdx, pair ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                            ) {
+                                pair.forEachIndexed { colIdx, opt ->
+                                    val num = rowIdx * 2 + colIdx + 1
+                                    Button(
+                                        onClick = { questionUi.onSelect(opt) },
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = TalkIdleBlue),
+                                        border = BorderStroke(3.dp, TalkIdleBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize(),
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                        ) {
+                                            Text(
+                                                text = "$num",
+                                                color = TextWarmYellow,
+                                                fontSize = 40.sp,
+                                                fontWeight = FontWeight.Black,
+                                            )
+                                            Text(
+                                                text = opt,
+                                                color = TextPureWhite,
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { questionUi.onSelect("取消") },
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF37474F)),
+                        border = BorderStroke(3.dp, Color(0xFFB0BEC5)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(68.dp),
+                    ) {
+                        Text(
+                            text = "✖ 取消",
+                            color = TextPureWhite,
+                            fontSize = 28.sp,
                             fontWeight = FontWeight.ExtraBold,
                         )
                     }

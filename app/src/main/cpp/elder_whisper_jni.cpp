@@ -76,8 +76,12 @@ Java_com_phoneuse_elder_WhisperCppAsr_nativeTranscribe(
     params.detect_language = false;
     params.translate = false;
     params.no_context = true;
-    params.no_timestamps = true;
+    // Keep timestamps enabled so Whisper sees the end-of-speech timestamp and emits <|endoftext|>
+    // instead of looping the same phrase across trailing silence padding.
+    params.no_timestamps = false;
     params.single_segment = true;
+    params.suppress_blank = true;
+    params.suppress_nst = true;
     params.print_special = false;
     params.print_progress = false;
     params.print_realtime = false;
@@ -87,7 +91,11 @@ Java_com_phoneuse_elder_WhisperCppAsr_nativeTranscribe(
     params.temperature = 0.0f;
     params.temperature_inc = 0.0f;
     params.greedy.best_of = 1;
-    params.max_tokens = 64;
+    const float duration_sec = n_samples / 16000.0f;
+    int dyn_max_tokens = static_cast<int>(duration_sec * 10.0f) + 12;
+    if (dyn_max_tokens < 20) dyn_max_tokens = 20;
+    if (dyn_max_tokens > 96) dyn_max_tokens = 96;
+    params.max_tokens = dyn_max_tokens;
 
     const int max_ctx = whisper_n_audio_ctx(ctx);
     if (audio_ctx > 0 && audio_ctx <= max_ctx) {

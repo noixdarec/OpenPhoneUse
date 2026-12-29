@@ -56,6 +56,12 @@ object ElderVoiceController {
         val onDecision: (Boolean) -> Unit,
     )
 
+    data class PendingQuestionUi(
+        val question: String,
+        val options: List<String>,
+        val onSelect: (String) -> Unit,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var recordJob: Job? = null
     private var watchRunJob: Job? = null
@@ -76,6 +82,9 @@ object ElderVoiceController {
 
     private val _pendingConfirm = MutableStateFlow<PendingConfirmUi?>(null)
     val pendingConfirm: StateFlow<PendingConfirmUi?> = _pendingConfirm.asStateFlow()
+
+    private val _pendingQuestion = MutableStateFlow<PendingQuestionUi?>(null)
+    val pendingQuestion: StateFlow<PendingQuestionUi?> = _pendingQuestion.asStateFlow()
 
     private var elderConversationId: Long? = null
 
@@ -104,6 +113,10 @@ object ElderVoiceController {
         _pendingConfirm.value?.let { confirm ->
             _pendingConfirm.value = null
             runCatching { confirm.onDecision(false) }
+        }
+        _pendingQuestion.value?.let { q ->
+            _pendingQuestion.value = null
+            runCatching { q.onSelect("取消") }
         }
         if (AppGraph.runner.running.value) {
             AppGraph.runner.stop()
@@ -478,43 +491,170 @@ object ElderVoiceController {
         approved
     }
 
+    private val CHINESE_OPTION_NUMBERS = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九")
+
     /**
-     * Hands-free voice question gate when the LLM needs clarification (e.g. choosing between two contacts).
+     * Parses a spoken numbered choice such as "一", "第一個", "2", "選二", "二號", "兩個", "第三".
+     * Returns:
+     * - `0 until optionCount` when a valid option number is recognized
+     * - `-1` when an explicit cancellation word ("不要", "取消", "算了", "毋免") is spoken
+     * - `null` when no number or cancel keyword was detected
+     */
+    internal fun parseSpokenOptionIndex(heard: String, optionCount: Int): Int? {
+        if (optionCount <= 0) return null
+        val clean = heard.trim().lowercase()
+            .replace(Regex("""[\s,，。、!！?？「」『』]"""), "")
+        if (clean.isEmpty()) return null
+
+        val cancelWords = listOf("取消", "不要", "算了", "不用", "不用了", "毋免", "免啦", "免了", "cancel")
+        if (cancelWords.any { clean.contains(it) }) return -1
+
+        // Explicit digit match (1..9), preferring short utterances or "第N/選N/N號/N個"
+        val digitPattern = Regex("""(?:第|選|按|撥|號碼|number|option)?([1-9])(?:個|號|支|條|項)?""")
+        val digitMatch = digitPattern.find(clean)
+        if (digitMatch != null && clean.length <= 8) {
+            val n = digitMatch.groupValues[1].toIntOrNull()
+            if (n != null && n in 1..optionCount) return n - 1
+        }
+
+        // Chinese / Taiwanese spoken numeral match
+        val numeralGroups = listOf(
+            listOf("第一", "選一", "一號", "一個", "壹", "一", "伊"),
+            listOf("第二", "選二", "二號", "二個", "兩個", "貳", "二", "兩"),
+            listOf("第三", "選三", "三號", "三個", "參", "叁", "三"),
+            listOf("第四", "選四", "四號", "四個", "肆", "四"),
+            listOf("第五", "選五", "五號", "五個", "伍", "五"),
+            listOf("第六", "選六", "六號", "六個", "陸", "六"),
+            listOf("第七", "選七", "七號", "七個", "柒", "七"),
+            listOf("第八", "選八", "八號", "八個", "捌", "八"),
+            listOf("第九", "選九", "九號", "九個", "玖", "九"),
+        )
+        // Check longer/more-specific forms first (e.g. "第二" before "一")
+        for (idx in 0 until minOf(optionCount, numeralGroups.size)) {
+            val specific = numeralGroups[idx].filter { it.length >= 2 }
+            if (specific.any { clean.contains(it) }) return idx
+        }
+        if (clean.length <= 4) {
+            for (idx in 0 until minOf(optionCount, numeralGroups.size)) {
+                val single = numeralGroups[idx].filter { it.length == 1 }
+                if (single.any { clean.contains(it) }) return idx
+            }
+        }
+        return null
+    }
+
+    /**
+     * Hands-free voice + giant numeric keypad question gate when the LLM needs clarification
+     * (e.g. choosing between multiple contacts or confirming a foreign-only phone number).
      */
     suspend fun askByVoiceOrFallback(
         context: Context,
         question: String,
         options: List<String>,
         fallbackGate: UserGate,
-    ): String {
+    ): String = kotlinx.coroutines.coroutineScope {
         val app = context.applicationContext
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            return fallbackGate.ask(question, options)
+            return@coroutineScope fallbackGate.ask(question, options)
         }
-        val optPrompt = if (options.isNotEmpty()) "選項有：${options.joinToString("，或是")}。請直接說出您的選擇。" else "請直接說出您的回答。"
-        _statusText.value = "$question\n$optPrompt"
-        ElderTts.speakAndAwait(app, "$question。$optPrompt", timeoutMs = 13_000L)
-        ElderTts.playStartListeningCue(app)
-        val samples = SherpaOfflineAsr.recordUtterance(
-            context = app,
-            autoStopOnSilence = true,
-            noSpeechTimeoutMs = 7_500L,
-            postSpeechSilenceMs = 1_500L,
-            onRmsLevel = { _rmsLevel.value = it },
+
+        if (options.isEmpty()) {
+            _statusText.value = "$question\n請直接說出您的回答。"
+            ElderTts.speakAndAwait(app, "$question。請直接說出您的回答。", timeoutMs = 10_000L)
+            ElderTts.playStartListeningCue(app)
+            val samples = SherpaOfflineAsr.recordUtterance(
+                context = app,
+                autoStopOnSilence = true,
+                noSpeechTimeoutMs = 7_500L,
+                postSpeechSilenceMs = 1_500L,
+                onRmsLevel = { _rmsLevel.value = it },
+            )
+            ElderTts.playStopListeningCue(app)
+            val heard = SherpaOfflineAsr.transcribe(app, samples)
+            if (EmergencyDetector.detect(heard).isEmergency) {
+                EmergencySosExecutor.trigger(app, "問答途中語音求救：$heard")
+                return@coroutineScope "取消"
+            }
+            if (heard.isNotBlank()) _lastHeardText.value = heard
+            return@coroutineScope heard
+        }
+
+        val numberedSpeech = options.mapIndexed { i, opt ->
+            val num = CHINESE_OPTION_NUMBERS.getOrElse(i) { "${i + 1}" }
+            "$num、$opt"
+        }.joinToString("；")
+        val hintNumbers = options.indices.take(3).joinToString("、") {
+            "「${CHINESE_OPTION_NUMBERS.getOrElse(it) { "${it + 1}" }}」"
+        }
+        val fullSpeech = "$question。$numberedSpeech。請直接說$hintNumbers，也可以點畫面上的大數字。"
+
+        val touchChoice = CompletableDeferred<String>()
+        val prevPhase = _phase.value
+        _phase.value = Phase.CONFIRMING
+        _statusText.value = "$question\n請說「一」、「二」…或點畫面大數字"
+        _pendingQuestion.value = PendingQuestionUi(
+            question = question,
+            options = options,
+            onSelect = { chosen ->
+                ElderTts.stop()
+                touchChoice.complete(chosen)
+            },
         )
-        ElderTts.playStopListeningCue(app)
-        val heard = SherpaOfflineAsr.transcribe(app, samples)
-        if (EmergencyDetector.detect(heard).isEmergency) {
-            EmergencySosExecutor.trigger(app, "問答途中語音求救：$heard")
-            return "取消"
+
+        val voiceChoiceJob = async(Dispatchers.IO) {
+            try {
+                for (attempt in 1..2) {
+                    val prompt = if (attempt == 1) fullSpeech else "沒有聽清楚，請說$hintNumbers，或直接點畫面上的數字。"
+                    ElderTts.speakAndAwait(app, prompt, timeoutMs = 14_000L)
+                    if (touchChoice.isCompleted) return@async touchChoice.await()
+                    delay(120)
+                    ElderTts.playStartListeningCue(app)
+                    val samples = SherpaOfflineAsr.recordUtterance(
+                        context = app,
+                        autoStopOnSilence = true,
+                        noSpeechTimeoutMs = 7_000L,
+                        postSpeechSilenceMs = 1_400L,
+                        onRmsLevel = { _rmsLevel.value = it },
+                    )
+                    if (touchChoice.isCompleted) return@async touchChoice.await()
+                    ElderTts.playStopListeningCue(app)
+                    val heard = SherpaOfflineAsr.transcribe(app, samples)
+                    if (heard.isNotBlank()) _lastHeardText.value = heard
+                    if (EmergencyDetector.detect(heard).isEmergency) {
+                        EmergencySosExecutor.trigger(app, "問答途中語音求救：$heard")
+                        return@async "取消"
+                    }
+                    when (val idx = parseSpokenOptionIndex(heard, options.size)) {
+                        -1 -> return@async "取消"
+                        in options.indices -> return@async options[idx!!]
+                        else -> {
+                            val matched = options.firstOrNull { opt ->
+                                heard.isNotBlank() && (heard.contains(opt, ignoreCase = true) || opt.contains(heard, ignoreCase = true))
+                            }
+                            if (matched != null) return@async matched
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e(TAG, "Voice option selection error", e)
+            }
+            "取消"
         }
-        if (heard.isNotBlank()) {
-            _lastHeardText.value = heard
-            // Match closest option if spoken text contains an option
-            val matched = options.firstOrNull { opt -> heard.contains(opt, ignoreCase = true) || opt.contains(heard, ignoreCase = true) }
-            return matched ?: heard
+
+        val chosen = try {
+            kotlinx.coroutines.selects.select<String> {
+                touchChoice.onAwait { it }
+                voiceChoiceJob.onAwait { it }
+            }
+        } finally {
+            voiceChoiceJob.cancel()
+            ElderTts.stop()
+            _pendingQuestion.value = null
+            _phase.value = if (prevPhase == Phase.EXECUTING) Phase.EXECUTING else Phase.IDLE
         }
-        return options.firstOrNull() ?: ""
+        chosen
     }
 }
 

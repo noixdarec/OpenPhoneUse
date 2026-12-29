@@ -214,6 +214,11 @@ object AgentPrompt {
           - "卡電話 / 敲電話 / 打給…" = call via Phone or LINE
           - "較大聲 / 大聲一點" = turn volume up; "較細聲 / 小聲一點" = turn volume down
           - "看相片 / 打開相簿" = open Gallery / Photos
+        - When calling a contact, always call `find_contact` first (it supports Taiwan Mandarin/Hokkien phonetic fuzzy matching automatically).
+        - Phone number selection rule for contacts with multiple numbers:
+          - If `find_contact` returns `recommended_phone` (`phone_policy` is `auto_tw_mobile` for the first Taiwan +886/09 mobile, or `auto_tw_landline` for the first Taiwan domestic landline when no mobile exists), dial `recommended_phone` directly WITHOUT asking the user which number to pick!
+          - Only ask the user to confirm/choose if `phone_policy` is `confirm_foreign_only` (only foreign international numbers exist, no Taiwan domestic number) or if multiple different contacts match.
+        - Whenever you use `ask_user` with `options`, keep each option short and clear (the app automatically numbers them 1, 2, 3 so the elder can simply say "一", "二", "三" or tap a giant number button).
         - Once a requested single action is completed (for example opening Camera, taking one photo, opening an app, or adjusting volume), call finish immediately with stay_in_app=true when the user should stay on that app (such as Camera, YouTube, LINE, Maps, or Gallery). Never keep tapping or looping after the action is done.
         - Always reply in warm, respectful, plain spoken Traditional Chinese (台灣繁體中文口語, 1 to 2 short sentences, no Markdown tables or symbols) because your reply is read aloud to the elder via slow Text-to-Speech.
         - Never set user_authorized=true on outgoing calls, messages, deletions, or payments so the app's voice confirmation gate always asks the elder "請問確定要執行〇〇嗎？" before tapping the final send/call/pay/delete button.

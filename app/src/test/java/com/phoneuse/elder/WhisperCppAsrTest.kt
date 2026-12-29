@@ -89,4 +89,87 @@ class WhisperCppAsrTest {
         assertEquals(AsrEngineId.SENSE_VOICE, migratedYating[1].id)
         assertFalse(migratedYating[2].enabled)
     }
+
+    @Test
+    fun deduplicateRepeatedPhrasesAndTrimSilence() {
+        assertEquals(
+            "今天星期幾",
+            WhisperCppAsr.deduplicateRepeatedPhrases("今天星期幾今天星期幾今天星期幾今天星期幾今天星期幾今天星期幾"),
+        )
+        assertEquals(
+            "打給大明",
+            WhisperCppAsr.deduplicateRepeatedPhrases("打給大明，打給大明，打給大明"),
+        )
+        // Normal single-char reduplications must remain intact.
+        assertEquals("打給媽媽謝謝", WhisperCppAsr.deduplicateRepeatedPhrases("打給媽媽謝謝"))
+
+        // Leading + trailing silence (1s + 1s voice + 2s silence) gets trimmed down cleanly.
+        val sr = 16_000
+        val audio = FloatArray(sr * 4) { idx ->
+            if (idx in sr until sr * 2) 0.2f else 0.0f
+        }
+        val trimmed = WhisperCppAsr.trimSilence(audio)
+        assertTrue("Expected trimmed length < 2.0s, got ${trimmed.size}", trimmed.size < sr * 2)
+        assertTrue("Expected trimmed length >= 1.0s, got ${trimmed.size}", trimmed.size >= sr)
+    }
+
+    @Test
+    fun taiwanPhonePriorityPrefersMobileThenLandlineThenConfirmForeign() {
+        val mixed = ElderContactMatcher.selectPreferredPhone(
+            listOf("+1-415-555-1234", "02-2345-6789", "+886 912-345-678", "0987-654-321"),
+        )
+        assertEquals("+886 912-345-678", mixed.recommendedPhone)
+        assertEquals("auto_tw_mobile", mixed.policy)
+
+        val landlineOnly = ElderContactMatcher.selectPreferredPhone(
+            listOf("+81-3-1234-5678", "(02) 2700-1234", "04-2222-3333"),
+        )
+        assertEquals("(02) 2700-1234", landlineOnly.recommendedPhone)
+        assertEquals("auto_tw_landline", landlineOnly.policy)
+
+        val foreignOnly = ElderContactMatcher.selectPreferredPhone(
+            listOf("+1-415-555-1234", "+81-90-1234-5678"),
+        )
+        assertEquals(null, foreignOnly.recommendedPhone)
+        assertEquals("confirm_foreign_only", foreignOnly.policy)
+    }
+
+    @Test
+    fun taiwanPhoneticFuzzyContactMatch() {
+        // Test transliterator mapping simulates ICU Han-Latin output on JVM unit tests.
+        val pinyinMap = mapOf(
+            "陳志明" to "chen zhi ming",
+            "成自民" to "cheng zi min",
+            "林淑芬" to "lin shu fen",
+            "寧蘇昏" to "ning su hun",
+            "王大華" to "wang da hua",
+        )
+        val contacts = listOf("陳志明", "林淑芬", "王大華")
+        val hit1 = ElderContactMatcher.rankFuzzyMatches(
+            query = "成自民",
+            candidates = contacts,
+            nameOf = { it },
+            customTransliterator = { pinyinMap[it] ?: it },
+        )
+        assertEquals("陳志明", hit1.firstOrNull()?.item)
+
+        val hit2 = ElderContactMatcher.rankFuzzyMatches(
+            query = "寧蘇昏",
+            candidates = contacts,
+            nameOf = { it },
+            customTransliterator = { pinyinMap[it] ?: it },
+        )
+        assertEquals("林淑芬", hit2.firstOrNull()?.item)
+    }
+
+    @Test
+    fun spokenOptionIndexParsing() {
+        assertEquals(0, ElderVoiceController.parseSpokenOptionIndex("一", 3))
+        assertEquals(0, ElderVoiceController.parseSpokenOptionIndex("第一個", 3))
+        assertEquals(1, ElderVoiceController.parseSpokenOptionIndex("二", 3))
+        assertEquals(1, ElderVoiceController.parseSpokenOptionIndex("兩個", 3))
+        assertEquals(2, ElderVoiceController.parseSpokenOptionIndex("選3號", 3))
+        assertEquals(-1, ElderVoiceController.parseSpokenOptionIndex("不要算了", 3))
+        assertEquals(null, ElderVoiceController.parseSpokenOptionIndex("5", 3))
+    }
 }

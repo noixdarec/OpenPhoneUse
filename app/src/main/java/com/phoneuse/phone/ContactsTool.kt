@@ -33,10 +33,15 @@ class ContactsTool(private val source: ContactsSource) {
         return PhoneReply.Ok(
             buildJsonArray {
                 for (c in hits.take(MAX)) {
+                    val pref = com.phoneuse.elder.ElderContactMatcher.selectPreferredPhone(c.phones)
                     add(
                         buildJsonObject {
                             put("name", c.name)
                             putJsonArray("phones") { c.phones.take(MAX_EACH).forEach { add(it) } }
+                            if (pref.recommendedPhone != null) {
+                                put("recommended_phone", pref.recommendedPhone)
+                            }
+                            put("phone_policy", pref.policy)
                             putJsonArray("emails") { c.emails.take(MAX_EACH).forEach { add(it) } }
                         },
                     )

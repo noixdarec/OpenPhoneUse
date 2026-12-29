@@ -89,6 +89,59 @@ object WhisperCppAsr {
         return true
     }
 
+    /**
+     * Trims leading and trailing low-energy silence while preserving a 200 ms margin on each side,
+     * preventing Whisper from hallucinating repeated phrases over trailing silence.
+     */
+    internal fun trimSilence(
+        samples: FloatArray,
+        rmsThreshold: Float = 0.012f,
+        marginSamples: Int = SAMPLE_RATE / 5,
+    ): FloatArray {
+        if (samples.size <= marginSamples * 2) return samples
+        val frameSize = 320 // 20 ms @ 16 kHz
+        val numFrames = samples.size / frameSize
+        var firstSpeech = -1
+        var lastSpeech = -1
+        for (f in 0 until numFrames) {
+            val start = f * frameSize
+            var sumSq = 0.0
+            for (i in start until start + frameSize) {
+                val v = samples[i].toDouble()
+                sumSq += v * v
+            }
+            val rms = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+            if (rms >= rmsThreshold) {
+                if (firstSpeech == -1) firstSpeech = f
+                lastSpeech = f
+            }
+        }
+        if (firstSpeech == -1) return samples
+        val startIdx = (firstSpeech * frameSize - marginSamples).coerceAtLeast(0)
+        val endIdx = ((lastSpeech + 1) * frameSize + marginSamples).coerceAtMost(samples.size)
+        return if (startIdx == 0 && endIdx == samples.size) samples else samples.copyOfRange(startIdx, endIdx)
+    }
+
+    /**
+     * Collapses Whisper hallucination loops where a phrase of length >= 2 repeats consecutively
+     * (e.g. "今天星期幾今天星期幾今天星期幾" -> "今天星期幾") while keeping normal single-char reduplications
+     * like "媽媽", "爸爸", "謝謝", "看看".
+     */
+    internal fun deduplicateRepeatedPhrases(text: String): String {
+        var cur = text.trim()
+        if (cur.length < 4) return cur
+        // Repeated multi-character phrase (with optional intervening space/comma/period)
+        val phraseLoop = Regex("""(.{2,24}?)(?:[\s,，。、!！?？]*\1){1,}""")
+        repeat(3) {
+            val next = phraseLoop.replace(cur) { m -> m.groupValues[1] }
+            if (next == cur) return@repeat
+            cur = next
+        }
+        // Also collapse 4+ identical single characters (e.g. "啊啊啊啊啊" -> "啊")
+        cur = Regex("""(.)\1{3,}""").replace(cur) { m -> m.groupValues[1] }
+        return cur.trim()
+    }
+
     suspend fun transcribe(
         modelFile: File,
         samples: FloatArray,
@@ -98,10 +151,11 @@ object WhisperCppAsr {
         if (!ensureLoadedOnWorker(modelFile)) {
             throw IllegalStateException("無法載入 whisper.cpp 台語模型")
         }
+        val trimmed = trimSilence(samples)
         val threads = preferredThreadCount()
-        val audioCtx = computeDynamicAudioCtx(samples.size)
-        val raw = nativeTranscribe(ctxPtr, samples, threads, audioCtx, language)
-        SherpaOfflineAsr.cleanTranscript(raw)
+        val audioCtx = computeDynamicAudioCtx(trimmed.size)
+        val raw = nativeTranscribe(ctxPtr, trimmed, threads, audioCtx, language)
+        deduplicateRepeatedPhrases(SherpaOfflineAsr.cleanTranscript(raw))
     }
 
     suspend fun release() = withContext(singleThreadDispatcher) {

@@ -33,10 +33,41 @@ class AndroidContactsSource(private val context: Context) : ContactsSource {
         val resolver = context.contentResolver
         val uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(name))
         val people = ArrayList<Pair<Long, String>>()
+        val seenIds = HashSet<Long>()
         resolver.query(uri, arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY), null, null, null)?.use { c ->
             while (c.moveToNext() && people.size < limit) {
-                val display = c.getString(1) ?: continue
-                people += c.getLong(0) to display
+                val id = c.getLong(0)
+                val display = c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                if (seenIds.add(id)) people += id to display
+            }
+        }
+        // Phonetic fuzzy fallback (Taiwan Mandarin / Hokkien homophones) when literal filter finds nothing or few hits.
+        if (people.size < limit && name.isNotBlank()) {
+            val allContacts = ArrayList<Pair<Long, String>>()
+            resolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                "${ContactsContract.Contacts.HAS_PHONE_NUMBER} = 1",
+                null,
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val display = c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    if (id !in seenIds) allContacts += id to display
+                }
+            }
+            val fuzzy = com.phoneuse.elder.ElderContactMatcher.rankFuzzyMatches(
+                query = name,
+                candidates = allContacts,
+                nameOf = { it.second },
+                limit = (limit - people.size).coerceAtLeast(1),
+                minScore = 65,
+            )
+            for (hit in fuzzy) {
+                if (seenIds.add(hit.item.first)) {
+                    people += hit.item
+                }
             }
         }
         return people.map { (id, display) ->

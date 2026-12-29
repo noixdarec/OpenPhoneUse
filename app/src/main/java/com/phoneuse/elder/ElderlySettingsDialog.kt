@@ -16,9 +16,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,12 +34,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -76,10 +80,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Houses:
  * - One-tap permission checks (Mic/Call/SMS/Contacts/Location, Accessibility Service, Battery Unrestricted, Digital Assistant)
  * - Emergency Contact 1 & 2 (Phone + Label)
+ * - Ordered & individually toggleable ASR engines (SenseVoice, MediaTek Breeze Q5_0, Yating Cloud)
  * - Custom pronunciation & contact alias table (voice test -> print heard phrase -> map to real contact/meaning)
  * - Galaxy Z Flip 5G unfold auto-launch & zero-touch auto-listen switches
- * - OpenRouter API Key + Custom Model Name (default `openai/gpt-6-luna`) + TTS Voice & Pitch selector
- * - Offline ASR Model selector + One-Tap Resumable Downloader for MediaTek `Breeze-ASR-26` (Taigi+Mandarin) & `Breeze-ASR-25`
+ * - OpenRouter API Key + Custom Model Name (default `openai/gpt-6-luna`) + TTS Voice dropdown & Pitch selector
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,6 +110,7 @@ fun ElderlySettingsDialog(
     var contact2Phone by remember { mutableStateOf(config.contact2Phone) }
     var speechRate by remember { mutableFloatStateOf(config.ttsSpeechRate) }
     var ttsVoiceName by remember { mutableStateOf(config.ttsVoiceName) }
+    var voiceMenuExpanded by remember { mutableStateOf(false) }
     var ttsPitch by remember { mutableFloatStateOf(config.ttsPitch) }
     var pronunciationRules by remember { mutableStateOf(config.pronunciationRules) }
     var draftHeard by remember { mutableStateOf("") }
@@ -116,13 +121,19 @@ fun ElderlySettingsDialog(
 
     var elderLanguage by remember { mutableStateOf(config.language) }
     var ttsFollowsLanguage by remember { mutableStateOf(config.ttsFollowsLanguage) }
+    var asrEngines by remember { mutableStateOf(config.asrEngines) }
+    var breezeModel by remember { mutableStateOf(config.breezeModel) }
     var yatingKey by remember { mutableStateOf(config.yatingApiKey) }
-    var yatingFirst by remember { mutableStateOf(config.yatingFirst) }
-    var hybridAsr by remember { mutableStateOf(config.hybridAsr) }
     var launchOnUnfold by remember { mutableStateOf(config.launchOnUnfold) }
     var autoListenOnUnfold by remember { mutableStateOf(config.autoListenOnUnfold) }
     var protectSettings by remember { mutableStateOf(config.protectSystemSettings) }
     var refreshTick by remember { mutableStateOf(0) }
+
+    // Keep local engine list in sync when background downloader activates a freshly downloaded Breeze model.
+    LaunchedEffect(config.asrEngines, config.breezeModel) {
+        asrEngines = config.asrEngines
+        breezeModel = config.breezeModel
+    }
 
     val contactPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickContact(),
@@ -157,6 +168,8 @@ fun ElderlySettingsDialog(
                 contact1Phone = contact1Phone.trim(),
                 contact2Name = contact2Name.trim().ifEmpty { "第二緊急聯絡人" },
                 contact2Phone = contact2Phone.trim(),
+                asrEngines = asrEngines,
+                breezeModel = breezeModel,
                 language = elderLanguage,
                 ttsFollowsLanguage = ttsFollowsLanguage,
                 ttsSpeechRate = speechRate,
@@ -164,9 +177,7 @@ fun ElderlySettingsDialog(
                 ttsPitch = ttsPitch,
                 pronunciationRules = pronunciationRules,
                 launchOnUnfold = launchOnUnfold,
-                hybridAsr = hybridAsr,
                 yatingApiKey = yatingKey.trim(),
-                yatingFirst = yatingFirst,
                 autoListenOnUnfold = autoListenOnUnfold,
                 protectSystemSettings = protectSettings,
             )
@@ -183,9 +194,9 @@ fun ElderlySettingsDialog(
     // Auto-save local preferences whenever any toggle or text field changes (short debounce for typing).
     LaunchedEffect(
         modelName, contact1Name, contact1Phone, contact2Name, contact2Phone,
-        elderLanguage, ttsFollowsLanguage, speechRate, ttsVoiceName, ttsPitch,
-        pronunciationRules, yatingKey, yatingFirst,
-        hybridAsr, launchOnUnfold, autoListenOnUnfold, protectSettings,
+        asrEngines, breezeModel, elderLanguage, ttsFollowsLanguage, speechRate, ttsVoiceName, ttsPitch,
+        pronunciationRules, yatingKey,
+        launchOnUnfold, autoListenOnUnfold, protectSettings,
     ) {
         kotlinx.coroutines.delay(250)
         persistLocalConfig()
@@ -392,27 +403,275 @@ fun ElderlySettingsDialog(
                     )
                 }
 
-                SectionCard(title = "混合辨識（台語補強）") {
-                    SwitchRow(
-                        title = "SenseVoice 聽不準時，自動用 Breeze 再聽一次",
-                        subtitle = "需先下載 Breeze 模型並選為備援；平常維持快速辨識，只有結果可疑（空白、過短、非中英文、重複字）才多等數秒重跑",
-                        checked = hybridAsr,
-                        onCheckedChange = { hybridAsr = it },
+                SectionCard(title = "語音辨識引擎（依序嘗試・可排序與個別啟停）") {
+                    Text(
+                        text = "由上往下依序辨識：排第 1 的當主引擎；失敗、沒網路、或 SenseVoice 聽不準時，自動交給下一順位已開啟的引擎補跑。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedTextField(
-                        value = yatingKey,
-                        onValueChange = { yatingKey = it },
-                        label = { Text("雅婷 ASR API 金鑰（選填，語音會上傳雅婷雲端）") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                    val selectedBreeze = breezeModel.takeIf { it.isWhisper } ?: OfflineAsrChoice.BREEZE_ASR_26_TAIGI
+                    val breezeDownloaded = remember(selectedBreeze, downloadStatus, refreshTick) {
+                        SherpaOfflineAsr.isModelDownloaded(context, selectedBreeze)
+                    }
+                    val anyBreezeDownloaded = remember(downloadStatus, refreshTick) {
+                        SherpaOfflineAsr.isModelDownloaded(context, OfflineAsrChoice.BREEZE_ASR_26_TAIGI) ||
+                            SherpaOfflineAsr.isModelDownloaded(context, OfflineAsrChoice.BREEZE_ASR_25_TW)
+                    }
+                    val isJapaneseMode = elderLanguage == ElderLanguage.JA
+
+                    val effectiveOrderLabels = asrEngines.mapNotNull { entry ->
+                        if (!entry.enabled) return@mapNotNull null
+                        when (entry.id) {
+                            AsrEngineId.SENSE_VOICE -> "SenseVoice"
+                            AsrEngineId.BREEZE -> when {
+                                isJapaneseMode -> null
+                                anyBreezeDownloaded -> if (selectedBreeze == OfflineAsrChoice.BREEZE_ASR_25_TW) "Breeze-25" else "Breeze-26"
+                                else -> null
+                            }
+                            AsrEngineId.YATING -> if (yatingKey.isNotBlank()) "雅婷" else null
+                        }
+                    }.ifEmpty { listOf("SenseVoice（自動保底）") }
+
+                    Text(
+                        text = "目前生效順序：${effectiveOrderLabels.joinToString(" ➜ ")}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+
+                    asrEngines.forEachIndexed { index, entry ->
+                        val canEnable = when (entry.id) {
+                            AsrEngineId.SENSE_VOICE -> true
+                            AsrEngineId.BREEZE -> anyBreezeDownloaded && !isJapaneseMode
+                            AsrEngineId.YATING -> yatingKey.isNotBlank()
+                        }
+                        val effectivelyOn = entry.enabled && canEnable
+                        val statusHint = when (entry.id) {
+                            AsrEngineId.SENSE_VOICE -> "內建免下載"
+                            AsrEngineId.BREEZE -> when {
+                                isJapaneseMode -> "日語模式自動略過"
+                                anyBreezeDownloaded -> "✅ 已下載 Q5_0"
+                                else -> "尚未下載（請點下方下載）"
+                            }
+                            AsrEngineId.YATING -> if (yatingKey.isNotBlank()) "✅ 已填金鑰" else "請先填入 API 金鑰"
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (effectivelyOn) 1.5.dp else 1.dp,
+                                    color = if (effectivelyOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (index > 0) {
+                                                val mutable = asrEngines.toMutableList()
+                                                val item = mutable.removeAt(index)
+                                                mutable.add(index - 1, item)
+                                                asrEngines = mutable
+                                                ElderConfigStore.update(context) { it.copy(asrEngines = mutable) }
+                                                scope.launch { runCatching { SherpaOfflineAsr.reload(context) } }
+                                            }
+                                        },
+                                        enabled = index > 0,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .height(26.dp),
+                                    ) {
+                                        Text("▲", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (index < asrEngines.lastIndex) {
+                                                val mutable = asrEngines.toMutableList()
+                                                val item = mutable.removeAt(index)
+                                                mutable.add(index + 1, item)
+                                                asrEngines = mutable
+                                                ElderConfigStore.update(context) { it.copy(asrEngines = mutable) }
+                                                scope.launch { runCatching { SherpaOfflineAsr.reload(context) } }
+                                            }
+                                        },
+                                        enabled = index < asrEngines.lastIndex,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .height(26.dp),
+                                    ) {
+                                        Text("▼", fontSize = 11.sp)
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${index + 1}. ${entry.id.title}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                    )
+                                    Text(
+                                        text = "$statusHint・${entry.id.subtitle}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+
+                                Switch(
+                                    checked = effectivelyOn,
+                                    enabled = canEnable,
+                                    onCheckedChange = { checked ->
+                                        val updated = asrEngines.map {
+                                            if (it.id == entry.id) it.copy(enabled = checked) else it
+                                        }
+                                        asrEngines = updated
+                                        ElderConfigStore.update(context) { it.copy(asrEngines = updated) }
+                                        scope.launch { runCatching { SherpaOfflineAsr.reload(context) } }
+                                    },
+                                )
+                            }
+
+                            if (entry.id == AsrEngineId.BREEZE) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    listOf(
+                                        OfflineAsrChoice.BREEZE_ASR_26_TAIGI to "Breeze-26（台語＋國語）",
+                                        OfflineAsrChoice.BREEZE_ASR_25_TW to "Breeze-25（台灣國語）",
+                                    ).forEach { (variant, label) ->
+                                        val isSelectedVariant = selectedBreeze == variant
+                                        if (isSelectedVariant) {
+                                            Button(
+                                                onClick = { breezeModel = variant },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    breezeModel = variant
+                                                    ElderConfigStore.update(context) { it.copy(breezeModel = variant) }
+                                                    scope.launch { runCatching { SherpaOfflineAsr.reload(context) } }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val dl = downloadStatus
+                                when {
+                                    dl is ElderModelDownloader.Status.Downloading && dl.choice == selectedBreeze -> {
+                                        Text(
+                                            text = "下載中：${dl.fileLabel} — ${dl.downloadedMb} / ${dl.totalMb} MB (${dl.percent}%)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { dl.percent / 100f },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                        )
+                                        OutlinedButton(onClick = { ElderModelDownloader.cancel() }) {
+                                            Text("暫停／取消下載（支援斷點續傳）", fontSize = 12.sp)
+                                        }
+                                    }
+                                    breezeDownloaded -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = "✅ Q5_0 極速版已就緒（約 ${selectedBreeze.approxSizeMb} MB）",
+                                                color = Color(0xFF2E7D32),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    ElderModelDownloader.deleteModel(context, selectedBreeze)
+                                                    refreshTick++
+                                                },
+                                            ) {
+                                                Text("刪除釋放空間", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        if (dl is ElderModelDownloader.Status.Error && dl.choice == selectedBreeze) {
+                                            Text(
+                                                text = "下載失敗：${dl.message}",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                ElderModelDownloader.startDownload(context, AppGraph.http, selectedBreeze)
+                                            },
+                                            enabled = dl !is ElderModelDownloader.Status.Downloading,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                "一鍵下載 Q5_0 極速版（約 ${selectedBreeze.approxSizeMb} MB，建議連 Wi-Fi）",
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (entry.id == AsrEngineId.YATING) {
+                                OutlinedTextField(
+                                    value = yatingKey,
+                                    onValueChange = { yatingKey = it },
+                                    label = { Text("雅婷 ASR API 金鑰（選填）") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val freed = SherpaOfflineAsr.purgeLegacyWhisperOnnx(context)
+                            val msg = if (freed > 0L) {
+                                "已清理舊版 ONNX 檔案，釋放 ${(freed / (1024L * 1024L)).coerceAtLeast(1)} MB"
+                            } else {
+                                "手機內已無殘留舊版 ONNX 模型檔案"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            refreshTick++
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    SwitchRow(
-                        title = "主引擎：雅婷優先（關閉＝手機 SenseVoice 優先）",
-                        subtitle = "開啟時每句話先送雅婷雲端辨識，沒網路或失敗自動改用手機內建；關閉時先用 SenseVoice，結果可疑才補送雅婷。需先填金鑰才有效，可兩種都試試看比較準確度與速度",
-                        checked = yatingFirst && yatingKey.isNotBlank(),
-                        onCheckedChange = { yatingFirst = it },
-                    )
+                    ) {
+                        Text("🧹 檢查並清理舊版 1.77 GB ONNX 殘留檔", fontSize = 12.sp)
+                    }
                 }
 
                 // Custom Pronunciation & Contact Alias Table
@@ -655,35 +914,70 @@ fun ElderlySettingsDialog(
                         activeTtsEngine.isNotBlank() -> activeTtsEngine
                         else -> "系統預設引擎"
                     }
-                    Text("助理聲線選擇（目前引擎：$engineLabel，點選即試聽）", fontWeight = FontWeight.SemiBold)
+                    Text("助理聲線選擇（目前引擎：$engineLabel，選擇即試聽）", fontWeight = FontWeight.SemiBold)
                     val matchingVoices = availableVoices.filter { it.isJapanese == isJaPreview }
-                    FlowRow(
+                    val selectedVoiceOption = matchingVoices.firstOrNull { it.name == ttsVoiceName }
+                    val defaultSelected = ttsVoiceName.isBlank() || selectedVoiceOption == null
+                    val selectedVoiceLabel = selectedVoiceOption?.label ?: "系統預設聲線"
+                    Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        val defaultSelected = ttsVoiceName.isBlank() || matchingVoices.none { it.name == ttsVoiceName }
-                        Button(
-                            onClick = {
-                                ttsVoiceName = ""
-                                ElderConfigStore.update(context) { it.copy(ttsVoiceName = "") }
-                                ElderTts.speak(context, previewPhrase)
-                            },
-                            colors = if (defaultSelected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
-                        ) {
-                            Text("系統預設聲線", fontSize = 12.sp)
-                        }
-                        matchingVoices.forEach { voice ->
-                            val selected = ttsVoiceName == voice.name
-                            Button(
-                                onClick = {
-                                    ttsVoiceName = voice.name
-                                    ElderConfigStore.update(context) { it.copy(ttsVoiceName = voice.name) }
-                                    ElderTts.speak(context, previewPhrase)
-                                },
-                                colors = if (selected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { voiceMenuExpanded = true },
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(voice.label, fontSize = 12.sp)
+                                Text(
+                                    text = "$selectedVoiceLabel  ▾",
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
+                            DropdownMenu(
+                                expanded = voiceMenuExpanded,
+                                onDismissRequest = { voiceMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (defaultSelected) "✓ 系統預設聲線" else "系統預設聲線",
+                                            fontWeight = if (defaultSelected) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        voiceMenuExpanded = false
+                                        ttsVoiceName = ""
+                                        ElderConfigStore.update(context) { it.copy(ttsVoiceName = "") }
+                                        ElderTts.speak(context, previewPhrase)
+                                    },
+                                )
+                                matchingVoices.forEach { voice ->
+                                    val selected = ttsVoiceName == voice.name
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (selected) "✓ ${voice.label}" else voice.label,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            voiceMenuExpanded = false
+                                            ttsVoiceName = voice.name
+                                            ElderConfigStore.update(context) { it.copy(ttsVoiceName = voice.name) }
+                                            ElderTts.speak(context, previewPhrase)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { ElderTts.speak(context, previewPhrase) },
+                        ) {
+                            Text("▶ 試聽", fontSize = 13.sp)
                         }
                     }
                     Row(
@@ -760,131 +1054,8 @@ fun ElderlySettingsDialog(
                     }
                 }
 
-                // Section 5: Offline ASR Model Management (Built-in SenseVoice + One-Tap Breeze-ASR-26 / 25 GGML Q5_0 Download)
-                SectionCard(title = "五、 離線語音辨識模型（全程本機辨識，音訊不上雲）") {
-                    Text(
-                        text = "提示：新版已改用 whisper.cpp GGML Q5_0 量化＋短指令動態視窗（體積縮小至約 1.03 GB、短句速度快約 2.5～3 倍）。啟動時會自動刪除舊版 1.77 GB ONNX 檔釋放空間。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    for (choice in OfflineAsrChoice.entries) {
-                        val downloaded = remember(choice, downloadStatus, refreshTick) {
-                            SherpaOfflineAsr.isModelDownloaded(context, choice)
-                        }
-                        val selected = config.asrChoice == choice
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .clickable(enabled = downloaded) {
-                                    ElderConfigStore.update(context) { it.copy(asrChoice = choice) }
-                                    scope.launch { SherpaOfflineAsr.reload(context) }
-                                }
-                                .padding(12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(
-                                    selected = selected,
-                                    enabled = downloaded,
-                                    onClick = {
-                                        if (downloaded) {
-                                            ElderConfigStore.update(context) { it.copy(asrChoice = choice) }
-                                            scope.launch { SherpaOfflineAsr.reload(context) }
-                                        }
-                                    },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(choice.title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                    Text(choice.subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            if (choice.isWhisper) {
-                                val dl = downloadStatus
-                                when {
-                                    dl is ElderModelDownloader.Status.Downloading && dl.choice == choice -> {
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "下載中：${dl.fileLabel} — ${dl.downloadedMb} / ${dl.totalMb} MB (${dl.percent}%)",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { dl.percent / 100f },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 6.dp),
-                                        )
-                                        OutlinedButton(onClick = { ElderModelDownloader.cancel() }) {
-                                            Text("暫停／取消下載（支援斷點續傳）")
-                                        }
-                                    }
-                                    downloaded -> {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        ) {
-                                            Text(
-                                                text = "✅ 已下載至手機內部空間",
-                                                color = Color(0xFF2E7D32),
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.align(Alignment.CenterVertically),
-                                            )
-                                            Spacer(modifier = Modifier.weight(1f))
-                                            OutlinedButton(onClick = {
-                                                ElderModelDownloader.deleteModel(context, choice)
-                                                refreshTick++
-                                            }) {
-                                                Text("刪除模型釋放空間", fontSize = 12.sp)
-                                            }
-                                        }
-                                    }
-                                    else -> {
-                                        if (dl is ElderModelDownloader.Status.Error && dl.choice == choice) {
-                                            Text(
-                                                text = "下載失敗：${dl.message}",
-                                                color = MaterialTheme.colorScheme.error,
-                                                fontSize = 13.sp,
-                                                modifier = Modifier.padding(vertical = 4.dp),
-                                            )
-                                        }
-                                        Button(
-                                            onClick = {
-                                                ElderModelDownloader.startDownload(context, AppGraph.http, choice)
-                                            },
-                                            enabled = dl !is ElderModelDownloader.Status.Downloading,
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        ) {
-                                            Text("一鍵下載 Q5_0 極速版（約 ${choice.approxSizeMb} MB，建議連 Wi-Fi）")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val freed = SherpaOfflineAsr.purgeLegacyWhisperOnnx(context)
-                            val msg = if (freed > 0L) {
-                                "已清理舊版 ONNX 檔案，釋放 ${(freed / (1024L * 1024L)).coerceAtLeast(1)} MB"
-                            } else {
-                                "手機內已無殘留舊版 ONNX 模型檔案"
-                            }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            refreshTick++
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("🧹 檢查並清理舊版 1.77 GB ONNX 殘留檔", fontSize = 13.sp)
-                    }
-                }
-
-                // Section 6: Family Debug / Full Chat History Switch
-                SectionCard(title = "六、 家人進階除錯") {
+                // Section 5: Family Debug / Full Chat History Switch
+                SectionCard(title = "五、 家人進階除錯") {
                     OutlinedButton(
                         onClick = onSwitchToAdvancedChat,
                         modifier = Modifier.fillMaxWidth(),

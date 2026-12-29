@@ -120,11 +120,6 @@ object SherpaOfflineAsr {
             val mb = (freed / (1024L * 1024L)).toInt().coerceAtLeast(1)
             Log.i(TAG, "Auto-purged legacy ONNX Whisper files: freed $mb MB ($freed bytes)")
             _purgedLegacyMb.value = mb
-            // If user had selected a legacy ONNX Breeze model and hasn't downloaded the new Q5_0 file yet, reset cleanly.
-            val cur = ElderConfigStore.current(app).asrChoice
-            if (cur.isWhisper && !isModelDownloaded(app, cur)) {
-                ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
-            }
         }
         return freed
     }
@@ -138,6 +133,33 @@ object SherpaOfflineAsr {
         return ggml.isFile && ggml.length() > 500_000_000L && !part.exists()
     }
 
+    /** Returns the preferred downloaded Breeze model (or the other downloaded Breeze variant as fallback), or null. */
+    fun activeBreezeChoice(context: Context, cfg: ElderConfig = ElderConfigStore.current(context)): OfflineAsrChoice? {
+        val preferred = cfg.breezeModel.takeIf { it.isWhisper } ?: OfflineAsrChoice.BREEZE_ASR_26_TAIGI
+        if (isModelDownloaded(context, preferred)) return preferred
+        return listOf(OfflineAsrChoice.BREEZE_ASR_26_TAIGI, OfflineAsrChoice.BREEZE_ASR_25_TW)
+            .firstOrNull { isModelDownloaded(context, it) }
+    }
+
+    /** Picks the highest-priority enabled on-device engine to keep warm in memory. */
+    private fun primaryOfflineChoice(app: Context, cfg: ElderConfig): OfflineAsrChoice {
+        val isJapanese = cfg.language == ElderLanguage.JA
+        for (entry in cfg.asrEngines) {
+            if (!entry.enabled) continue
+            when (entry.id) {
+                AsrEngineId.SENSE_VOICE -> return OfflineAsrChoice.SENSE_VOICE_BUILTIN
+                AsrEngineId.BREEZE -> {
+                    if (!isJapanese) {
+                        val breeze = activeBreezeChoice(app, cfg)
+                        if (breeze != null) return breeze
+                    }
+                }
+                AsrEngineId.YATING -> Unit // Cloud engine, not preloaded on-device
+            }
+        }
+        return OfflineAsrChoice.SENSE_VOICE_BUILTIN
+    }
+
     /** Purges any obsolete 1.77 GB ONNX files and preloads the configured offline recognizer in the background. */
     fun preloadAsync(context: Context) {
         val app = context.applicationContext
@@ -149,7 +171,7 @@ object SherpaOfflineAsr {
         }
     }
 
-    /** Reloads recognizer when the user switches between SenseVoice and Breeze-ASR in settings. */
+    /** Reloads recognizer when the user changes ASR engine order, language, or downloaded models in settings. */
     suspend fun reload(context: Context) = mutex.withLock {
         releaseUnlocked()
         ensureLoadedUnlocked(context.applicationContext)
@@ -161,9 +183,8 @@ object SherpaOfflineAsr {
 
     private suspend fun ensureLoadedUnlocked(app: Context) = withContext(Dispatchers.IO) {
         val cfg = ElderConfigStore.current(app)
-        val desired = cfg.asrChoice
         val desiredLang = cfg.language
-        val effective = if (isModelDownloaded(app, desired)) desired else OfflineAsrChoice.SENSE_VOICE_BUILTIN
+        val effective = primaryOfflineChoice(app, cfg)
         val langMatches = effective != OfflineAsrChoice.SENSE_VOICE_BUILTIN || loadedLanguage == desiredLang
         if (_ready.value && loadedChoice == effective && langMatches) {
             if (effective == OfflineAsrChoice.SENSE_VOICE_BUILTIN && recognizer != null) return@withContext
@@ -189,7 +210,6 @@ object SherpaOfflineAsr {
                         loadedChoice = effective
                     } else {
                         Log.e(TAG, "whisper.cpp model failed to load, falling back to built-in SenseVoice")
-                        ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
                         recognizer = buildSenseVoiceRecognizer(app, desiredLang)
                         loadedChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN
                     }
@@ -200,6 +220,16 @@ object SherpaOfflineAsr {
         } finally {
             _loadingMessage.value = null
         }
+    }
+
+    private fun ensureSenseVoiceUnlocked(app: Context, desiredLang: ElderLanguage): OfflineRecognizer {
+        val current = recognizer
+        if (current != null && loadedLanguage == desiredLang) return current
+        runCatching { current?.release() }
+        val built = buildSenseVoiceRecognizer(app, desiredLang)
+        recognizer = built
+        loadedLanguage = desiredLang
+        return built
     }
 
     private fun buildSenseVoiceRecognizer(app: Context, elderLanguage: ElderLanguage): OfflineRecognizer {
@@ -247,7 +277,11 @@ object SherpaOfflineAsr {
         return dest
     }
 
-    /** Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` offline (or via Yating when configured). */
+    /**
+     * Transcribes 16 kHz mono normalized PCM samples `[-1.0f, 1.0f]` following the user's ordered
+     * [ElderConfig.asrEngines] list. Falls back to the next enabled engine when an engine is
+     * unavailable/offline/blank, or when SenseVoice produces an unreliable result.
+     */
     suspend fun transcribe(context: Context, samples: FloatArray): String = withContext(Dispatchers.IO) {
         if (samples.size < SAMPLE_RATE / 5) return@withContext ""
         // Cap to 28.5 seconds so Whisper models never truncate silently at 30.000s
@@ -258,41 +292,68 @@ object SherpaOfflineAsr {
             val cfg = ElderConfigStore.current(app)
             val pipeline = cfg.language.yatingPipeline
             val isJapanese = cfg.language == ElderLanguage.JA
-            if (cfg.yatingFirst && cfg.yatingApiKey.isNotBlank()) {
-                val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
-                if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
-                Log.i(TAG, "Yating-first failed or empty, falling back to on-device engines")
-            }
+            val activeBreeze = if (isJapanese) null else activeBreezeChoice(app, cfg)
+            val hasYating = cfg.yatingApiKey.isNotBlank()
+            val primaryOffline = primaryOfflineChoice(app, cfg)
 
-            ensureLoadedUnlocked(app)
-            val active = loadedChoice ?: OfflineAsrChoice.SENSE_VOICE_BUILTIN
-            if (active.isWhisper) {
-                val whisperLang = if (isJapanese) "ja" else "zh"
-                return@withLock WhisperCppAsr.transcribe(ggmlModelFile(app, active), clipped, whisperLang)
-            }
+            val enabledList = cfg.asrEngines.filter { it.enabled }
+            val runOrder = if (enabledList.isNotEmpty()) enabledList else listOf(AsrEngineEntry(AsrEngineId.SENSE_VOICE, true))
 
-            val rec = recognizer ?: buildSenseVoiceRecognizer(app, cfg.language).also { recognizer = it }
-            val primary = decodeWith(rec, clipped)
-            if (cfg.hybridAsr && looksUnreliable(primary, clipped.size, isJapanese)) {
-                Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}')")
-                // 1) Yating cloud (fast, Taiwan/Japanese pipeline) when a key is configured and network works
-                if (cfg.yatingApiKey.isNotBlank() && !cfg.yatingFirst) {
-                    val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
-                    if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
-                }
-                // 2) Downloaded Breeze GGML Q5_0 via whisper.cpp with dynamic audio_ctx (Chinese/Taiwanese)
-                if (!isJapanese) {
-                    val backup = backupChoice(app)
-                    if (backup != null) {
-                        val second = runCatching {
-                            WhisperCppAsr.transcribe(ggmlModelFile(app, backup), clipped, "zh")
-                        }.onFailure { Log.e(TAG, "Backup whisper.cpp ASR failed", it) }.getOrNull()
-                        scheduleBackupRelease()
-                        if (!second.isNullOrBlank()) return@withLock second
+            var fallbackText = ""
+            var triedSenseVoice = false
+
+            for (idx in runOrder.indices) {
+                val entry = runOrder[idx]
+                when (entry.id) {
+                    AsrEngineId.YATING -> {
+                        if (!hasYating) continue
+                        val cloud = YatingAsr.transcribe(cfg.yatingApiKey, clipped, pipeline)
+                        if (!cloud.isNullOrBlank()) return@withLock cleanTranscript(cloud)
+                        Log.i(TAG, "Yating ASR returned blank/failed, trying next enabled engine")
+                    }
+
+                    AsrEngineId.BREEZE -> {
+                        if (activeBreeze == null) continue
+                        val text = runCatching {
+                            WhisperCppAsr.transcribe(ggmlModelFile(app, activeBreeze), clipped, "zh")
+                        }.onFailure { Log.e(TAG, "Breeze whisper.cpp ASR failed", it) }.getOrNull()
+                        if (primaryOffline == OfflineAsrChoice.SENSE_VOICE_BUILTIN) {
+                            scheduleBackupRelease()
+                        }
+                        if (!text.isNullOrBlank()) return@withLock text
+                        Log.i(TAG, "Breeze ASR returned blank/failed, trying next enabled engine")
+                    }
+
+                    AsrEngineId.SENSE_VOICE -> {
+                        triedSenseVoice = true
+                        val rec = ensureSenseVoiceUnlocked(app, cfg.language)
+                        val primary = decodeWith(rec, clipped)
+                        val hasNextUsable = runOrder.drop(idx + 1).any { next ->
+                            when (next.id) {
+                                AsrEngineId.YATING -> hasYating
+                                AsrEngineId.BREEZE -> activeBreeze != null
+                                AsrEngineId.SENSE_VOICE -> false
+                            }
+                        }
+                        if (primary.text.isNotBlank()) {
+                            if (hasNextUsable && looksUnreliable(primary, clipped.size, isJapanese)) {
+                                Log.i(TAG, "SenseVoice result unreliable (lang=${primary.lang}, text='${primary.text}'), trying next engine")
+                                if (fallbackText.isBlank()) fallbackText = primary.text
+                            } else {
+                                return@withLock primary.text
+                            }
+                        }
                     }
                 }
             }
-            primary.text
+
+            if (fallbackText.isNotBlank()) return@withLock fallbackText
+            if (!triedSenseVoice) {
+                // Offline safety net: never leave the elder stranded if cloud/Breeze fails.
+                val rec = ensureSenseVoiceUnlocked(app, cfg.language)
+                return@withLock decodeWith(rec, clipped).text
+            }
+            ""
         }
     }
 
@@ -310,15 +371,10 @@ object SherpaOfflineAsr {
         }
     }
 
-    // ---- Hybrid backup (Breeze GGML Q5_0) ----
+    // ---- Idle memory release for Breeze when it is not the primary on-device engine ----
     private var backupReleaseJob: kotlinx.coroutines.Job? = null
 
-    /** First downloaded Breeze GGML model (Taigi preferred), or null if none is installed. */
-    private fun backupChoice(app: Context): OfflineAsrChoice? =
-        listOf(OfflineAsrChoice.BREEZE_ASR_26_TAIGI, OfflineAsrChoice.BREEZE_ASR_25_TW)
-            .firstOrNull { isModelDownloaded(app, it) }
-
-    /** Frees the ~2 GB Breeze whisper.cpp context after 90 s idle when SenseVoice is the primary engine. */
+    /** Frees the ~2 GB Breeze whisper.cpp context after 90 s idle when SenseVoice is the primary on-device engine. */
     private fun scheduleBackupRelease() {
         backupReleaseJob?.cancel()
         backupReleaseJob = bgScope.launch {
@@ -520,7 +576,12 @@ object ElderModelDownloader {
                         )
                     },
                 )
-                ElderConfigStore.update(app) { it.copy(asrChoice = choice) }
+                ElderConfigStore.update(app) { cur ->
+                    val updatedEngines = cur.asrEngines.map { entry ->
+                        if (entry.id == AsrEngineId.BREEZE) entry.copy(enabled = true) else entry
+                    }
+                    cur.copy(breezeModel = choice, asrEngines = updatedEngines)
+                }
                 SherpaOfflineAsr.reload(app)
                 _status.value = Status.Completed(choice)
             } catch (e: CancellationException) {
@@ -545,10 +606,7 @@ object ElderModelDownloader {
         scope.launch {
             runCatching { WhisperCppAsr.release() }
             runCatching { SherpaOfflineAsr.modelDir(app, choice).deleteRecursively() }
-            if (ElderConfigStore.current(app).asrChoice == choice) {
-                ElderConfigStore.update(app) { it.copy(asrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN) }
-                SherpaOfflineAsr.preloadAsync(app)
-            }
+            SherpaOfflineAsr.preloadAsync(app)
             _status.value = Status.Idle
         }
     }

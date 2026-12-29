@@ -66,6 +66,33 @@ enum class ElderLanguage(
     ),
 }
 
+enum class AsrEngineId(
+    val title: String,
+    val shortTitle: String,
+    val subtitle: String,
+) {
+    SENSE_VOICE(
+        title = "SenseVoice（本機極速・內建）",
+        shortTitle = "SenseVoice",
+        subtitle = "免下載、約 0.3 秒極速辨識（國語／日語／中英粵）；結果可疑時自動交給下一順位補強",
+    ),
+    BREEZE(
+        title = "聯發科 Breeze（本機台語 Q5_0）",
+        shortTitle = "Breeze",
+        subtitle = "whisper.cpp 動態視窗加速（約 1.03 GB，短句約 2.5～4 秒，台語轉寫為中文語意）",
+    ),
+    YATING(
+        title = "雅婷 ASR（雲端台語／日語）",
+        shortTitle = "雅婷",
+        subtitle = "需網路與 API 金鑰（語音會上傳雅婷雲端），無網路或失敗自動交給下一順位",
+    ),
+}
+
+data class AsrEngineEntry(
+    val id: AsrEngineId,
+    val enabled: Boolean,
+)
+
 data class PronunciationRule(
     val heard: String,
     val meaning: String,
@@ -88,7 +115,10 @@ data class ElderConfig(
     val contact1Phone: String = "",
     val contact2Name: String = "第二緊急聯絡人",
     val contact2Phone: String = "",
-    val asrChoice: OfflineAsrChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN,
+    /** Ordered ASR engines tried from top to bottom with individual enable/disable toggles. */
+    val asrEngines: List<AsrEngineEntry> = ElderConfigStore.DEFAULT_ASR_ENGINES,
+    /** Which downloaded Breeze GGML model to use when [AsrEngineId.BREEZE] is active (26 or 25). */
+    val breezeModel: OfflineAsrChoice = OfflineAsrChoice.BREEZE_ASR_26_TAIGI,
     val language: ElderLanguage = ElderLanguage.ZH_TW,
     /** When true (default), TTS and AI replies switch together with [language]; when false, TTS stays Traditional Chinese. */
     val ttsFollowsLanguage: Boolean = true,
@@ -99,12 +129,8 @@ data class ElderConfig(
     val ttsPitch: Float = 1.0f,
     /** Custom accent / contact pronunciation aliases (heard phrase -> actual contact or Chinese meaning). */
     val pronunciationRules: List<PronunciationRule> = emptyList(),
-    /** Hybrid ASR: fast SenseVoice first, re-run with downloaded Breeze when the result looks unreliable. */
-    val hybridAsr: Boolean = true,
-    /** Yating cloud ASR API key (optional backup for Taiwanese). Blank = disabled. */
+    /** Yating cloud ASR API key (optional). Blank = Yating unavailable. */
     val yatingApiKey: String = "",
-    /** true = ask Yating first (needs key + network), falling back to on-device engines; false = on-device first. */
-    val yatingFirst: Boolean = false,
     /** Galaxy Z Flip 5G support: bring the app forward automatically when the phone is flipped open / unlocked. */
     val launchOnUnfold: Boolean = true,
     /** Zero-touch option: automatically start listening with a voice cue right after flipping open. */
@@ -137,6 +163,11 @@ object ElderConfigStore {
         "anthropic/claude-haiku-5.5",
         "google/gemini-3.5-flash-lite",
     )
+    val DEFAULT_ASR_ENGINES = listOf(
+        AsrEngineEntry(AsrEngineId.SENSE_VOICE, enabled = true),
+        AsrEngineEntry(AsrEngineId.BREEZE, enabled = true),
+        AsrEngineEntry(AsrEngineId.YATING, enabled = true),
+    )
     private const val PREFS_NAME = "elder_voice_config"
     private const val BYPASS_DURATION_MS = 3 * 60 * 1000L
 
@@ -166,6 +197,8 @@ object ElderConfigStore {
     fun update(context: Context, transform: (ElderConfig) -> ElderConfig) {
         if (!initialized) init(context)
         val updated = transform(_state.value)
+        val normalizedEngines = normalizeAsrEngines(updated.asrEngines)
+        val cleanBreeze = if (updated.breezeModel.isWhisper) updated.breezeModel else OfflineAsrChoice.BREEZE_ASR_26_TAIGI
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean("elderly_mode_enabled", updated.elderlyModeEnabled)
@@ -174,7 +207,8 @@ object ElderConfigStore {
             .putString("contact1_phone", updated.contact1Phone.trim())
             .putString("contact2_name", updated.contact2Name.trim())
             .putString("contact2_phone", updated.contact2Phone.trim())
-            .putString("asr_choice", updated.asrChoice.name)
+            .putString("asr_engines_json", encodeAsrEngines(normalizedEngines))
+            .putString("breeze_model", cleanBreeze.name)
             .putString("elder_language", updated.language.name)
             .putBoolean("tts_follows_language", updated.ttsFollowsLanguage)
             .putFloat("tts_speech_rate", updated.ttsSpeechRate.coerceIn(0.6f, 1.2f))
@@ -182,9 +216,7 @@ object ElderConfigStore {
             .putFloat("tts_pitch", updated.ttsPitch.coerceIn(0.70f, 1.35f))
             .putString("pronunciation_rules_json", encodePronunciationRules(updated.pronunciationRules))
             .putBoolean("launch_on_unfold", updated.launchOnUnfold)
-            .putBoolean("hybrid_asr", updated.hybridAsr)
             .putString("yating_api_key", updated.yatingApiKey.trim())
-            .putBoolean("yating_first", updated.yatingFirst)
             .putBoolean("auto_listen_on_unfold", updated.autoListenOnUnfold)
             .putBoolean("protect_system_settings", updated.protectSystemSettings)
             .apply()
@@ -274,10 +306,79 @@ object ElderConfigStore {
     fun isSystemSettingsBypassed(): Boolean =
         SystemClock.elapsedRealtime() < allowSystemSettingsUntilElapsed
 
+    internal fun normalizeAsrEngines(entries: List<AsrEngineEntry>): List<AsrEngineEntry> {
+        val seen = mutableSetOf<AsrEngineId>()
+        val out = mutableListOf<AsrEngineEntry>()
+        for (e in entries) {
+            if (seen.add(e.id)) out.add(e)
+        }
+        for (def in DEFAULT_ASR_ENGINES) {
+            if (seen.add(def.id)) out.add(def)
+        }
+        return out
+    }
+
+    internal fun encodeAsrEngines(entries: List<AsrEngineEntry>): String {
+        val arr = org.json.JSONArray()
+        for (e in normalizeAsrEngines(entries)) {
+            arr.put(org.json.JSONObject().put("id", e.id.name).put("enabled", e.enabled))
+        }
+        return arr.toString()
+    }
+
+    internal fun decodeAsrEngines(json: String?): List<AsrEngineEntry>? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = AsrEngineId.entries.firstOrNull { it.name == o.optString("id") } ?: continue
+                    val enabled = o.optBoolean("enabled", true)
+                    add(AsrEngineEntry(id, enabled))
+                }
+            }
+            if (list.isEmpty()) null else normalizeAsrEngines(list)
+        }.getOrNull()
+    }
+
+    internal fun migrateLegacyAsrEngines(
+        legacyChoice: OfflineAsrChoice,
+        legacyHybrid: Boolean,
+        legacyYatingFirst: Boolean,
+    ): List<AsrEngineEntry> {
+        return when {
+            legacyYatingFirst -> listOf(
+                AsrEngineEntry(AsrEngineId.YATING, enabled = true),
+                AsrEngineEntry(if (legacyChoice.isWhisper) AsrEngineId.BREEZE else AsrEngineId.SENSE_VOICE, enabled = true),
+                AsrEngineEntry(if (legacyChoice.isWhisper) AsrEngineId.SENSE_VOICE else AsrEngineId.BREEZE, enabled = legacyHybrid),
+            )
+            legacyChoice.isWhisper -> listOf(
+                AsrEngineEntry(AsrEngineId.BREEZE, enabled = true),
+                AsrEngineEntry(AsrEngineId.SENSE_VOICE, enabled = true),
+                AsrEngineEntry(AsrEngineId.YATING, enabled = legacyHybrid),
+            )
+            else -> listOf(
+                AsrEngineEntry(AsrEngineId.SENSE_VOICE, enabled = true),
+                AsrEngineEntry(AsrEngineId.BREEZE, enabled = legacyHybrid),
+                AsrEngineEntry(AsrEngineId.YATING, enabled = legacyHybrid),
+            )
+        }
+    }
+
     private fun readFromPrefs(prefs: android.content.SharedPreferences): ElderConfig {
-        val choiceName = prefs.getString("asr_choice", OfflineAsrChoice.SENSE_VOICE_BUILTIN.name)
-        val choice = OfflineAsrChoice.entries.firstOrNull { it.name == choiceName }
+        val legacyChoiceName = prefs.getString("asr_choice", OfflineAsrChoice.SENSE_VOICE_BUILTIN.name)
+        val legacyChoice = OfflineAsrChoice.entries.firstOrNull { it.name == legacyChoiceName }
             ?: OfflineAsrChoice.SENSE_VOICE_BUILTIN
+        val engines = decodeAsrEngines(prefs.getString("asr_engines_json", null))
+            ?: migrateLegacyAsrEngines(
+                legacyChoice = legacyChoice,
+                legacyHybrid = prefs.getBoolean("hybrid_asr", true),
+                legacyYatingFirst = prefs.getBoolean("yating_first", false),
+            )
+        val breezeModelName = prefs.getString("breeze_model", null)
+        val breezeModel = OfflineAsrChoice.entries.firstOrNull { it.name == breezeModelName && it.isWhisper }
+            ?: if (legacyChoice.isWhisper) legacyChoice else OfflineAsrChoice.BREEZE_ASR_26_TAIGI
         val langName = prefs.getString("elder_language", ElderLanguage.ZH_TW.name)
         val language = ElderLanguage.entries.firstOrNull { it.name == langName }
             ?: ElderLanguage.ZH_TW
@@ -289,7 +390,8 @@ object ElderConfigStore {
             contact1Phone = prefs.getString("contact1_phone", "").orEmpty(),
             contact2Name = prefs.getString("contact2_name", "第二緊急聯絡人").orEmpty(),
             contact2Phone = prefs.getString("contact2_phone", "").orEmpty(),
-            asrChoice = choice,
+            asrEngines = engines,
+            breezeModel = breezeModel,
             language = language,
             ttsFollowsLanguage = prefs.getBoolean("tts_follows_language", true),
             ttsSpeechRate = prefs.getFloat("tts_speech_rate", 0.85f).coerceIn(0.6f, 1.2f),
@@ -297,9 +399,7 @@ object ElderConfigStore {
             ttsPitch = prefs.getFloat("tts_pitch", 1.0f).coerceIn(0.70f, 1.35f),
             pronunciationRules = decodePronunciationRules(prefs.getString("pronunciation_rules_json", null)),
             launchOnUnfold = prefs.getBoolean("launch_on_unfold", true),
-            hybridAsr = prefs.getBoolean("hybrid_asr", true),
             yatingApiKey = prefs.getString("yating_api_key", "").orEmpty(),
-            yatingFirst = prefs.getBoolean("yating_first", false),
             autoListenOnUnfold = prefs.getBoolean("auto_listen_on_unfold", false),
             protectSystemSettings = prefs.getBoolean("protect_system_settings", true),
         )

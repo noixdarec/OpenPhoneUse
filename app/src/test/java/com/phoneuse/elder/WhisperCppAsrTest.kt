@@ -51,4 +51,42 @@ class WhisperCppAsrTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun asrEngineOrderRoundtripAndMigration() {
+        val custom = listOf(
+            AsrEngineEntry(AsrEngineId.BREEZE, enabled = true),
+            AsrEngineEntry(AsrEngineId.YATING, enabled = false),
+            AsrEngineEntry(AsrEngineId.SENSE_VOICE, enabled = true),
+        )
+        val encoded = ElderConfigStore.encodeAsrEngines(custom)
+        assertEquals(custom, ElderConfigStore.decodeAsrEngines(encoded))
+
+        // Normalization deduplicates and appends any missing engines.
+        val partial = listOf(AsrEngineEntry(AsrEngineId.YATING, enabled = false))
+        val normalized = ElderConfigStore.normalizeAsrEngines(partial)
+        assertEquals(3, normalized.size)
+        assertEquals(AsrEngineId.YATING, normalized[0].id)
+        assertFalse(normalized[0].enabled)
+
+        // Legacy migration: Breeze selected -> Breeze first, SenseVoice second, Yating follows hybrid flag.
+        val migratedBreeze = ElderConfigStore.migrateLegacyAsrEngines(
+            legacyChoice = OfflineAsrChoice.BREEZE_ASR_26_TAIGI,
+            legacyHybrid = true,
+            legacyYatingFirst = false,
+        )
+        assertEquals(AsrEngineId.BREEZE, migratedBreeze[0].id)
+        assertEquals(AsrEngineId.SENSE_VOICE, migratedBreeze[1].id)
+        assertEquals(AsrEngineId.YATING, migratedBreeze[2].id)
+
+        // Legacy migration: Yating first -> Yating first.
+        val migratedYating = ElderConfigStore.migrateLegacyAsrEngines(
+            legacyChoice = OfflineAsrChoice.SENSE_VOICE_BUILTIN,
+            legacyHybrid = false,
+            legacyYatingFirst = true,
+        )
+        assertEquals(AsrEngineId.YATING, migratedYating[0].id)
+        assertEquals(AsrEngineId.SENSE_VOICE, migratedYating[1].id)
+        assertFalse(migratedYating[2].enabled)
+    }
 }
